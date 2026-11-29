@@ -48,7 +48,14 @@
   var migratedNow = false;
   var state = load();
   // Göç yapıldıysa yeni yapıyı hemen kaydet (eski veriler korunur)
-  if (migratedNow) { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* yok say */ } }
+  if (migratedNow) {
+    // Önce eski verinin dokunulmamış kopyası ayrı anahtara yazılır (bir kez); sonra yeni yapı kaydedilir.
+    try {
+      var bkKey = KEY + '-gocten-once-v' + (state.meta.migratedFrom || 1);
+      if (!localStorage.getItem(bkKey)) localStorage.setItem(bkKey, localStorage.getItem(KEY) || '');
+    } catch (e) { /* yer yoksa yine de göç yapılır; eski alanların hiçbiri silinmez */ }
+    try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* yok say */ }
+  }
 
   function save() {
     state.meta.changedAt = new Date().toISOString();
@@ -101,7 +108,7 @@
     },
     exportData: function () {
       return {
-        app: 'borc-takip', version: 2, exportedAt: new Date().toISOString(),
+        app: 'borc-takip', version: 3, exportedAt: new Date().toISOString(),
         debts: state.debts, tx: state.tx, incomes: state.incomes, plans: state.plans, settings: state.settings
       };
     }

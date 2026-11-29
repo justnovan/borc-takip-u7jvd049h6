@@ -682,3 +682,21 @@ input[type="date"]::-webkit-date-and-time-value { text-align: left; }
 .kv .dc-txt .dc-main { color: var(--ink); }
 .kv .dc-txt b { font-weight: 700; }
 .kv .dc-txt small { color: var(--ink2); font-size: 12.5px; overflow-wrap: anywhere; }
+
+/* ---------- Para birimi (1.4.0) ---------- */
+.tb-right { display: flex; align-items: center; gap: 8px; flex: none; }
+.cur-toggle { display: inline-flex; background: var(--line); border-radius: 18px; padding: 3px; flex: none; }
+.cur-toggle button { min-width: 40px; height: 32px; border-radius: 15px; font-size: 16px; font-weight: 750; color: var(--ink2); }
+.cur-toggle button.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
+.money-in.usd::after { content: "$"; }
+.fx-note { display: block; margin: 4px 0 0; padding: 4px 0; font-size: 12px; color: var(--ink3); font-weight: 600; text-align: left; }
+small.orig { display: block; font-size: 12px; font-weight: 600; color: var(--ink3); margin: -2px 0 6px; letter-spacing: 0; }
+.hero small.orig { color: rgba(255, 255, 255, .78); margin: -8px 0 10px; }
+.orig-s { font-size: 11.5px; color: var(--ink3); font-weight: 600; }
+.figs small.orig { margin: 2px 0 0; }
+.detail-top small.orig { margin: -6px 0 10px; }
+.seg.mini { margin: 0; flex: none; }
+.seg.mini button { height: 34px; padding: 0 12px; font-size: 14px; white-space: nowrap; }
+.cur-seg { margin-bottom: 4px; }
+.cur-fixed { font-size: 14px; color: var(--ink2); margin: 0 2px 14px; }
+.hint.conv { margin: -6px 2px 14px; font-size: 13px; color: var(--ink3); font-weight: 600; }
