@@ -1,5 +1,5 @@
 /* Borç Takip — çevrimdışı çalışma. Sürüm değişince eski önbellek silinir. */
-var CACHE = 'borc-takip-v1.6.0-a2d1a7133f';
+var CACHE = 'borc-takip-v1.7.0-4ca00b9767';
 /* Yollar sw.js'e göre görelidir: alt yolda (ör. /depo/) da çalışır. */
 var FILES = [
   './',
@@ -7,6 +7,7 @@ var FILES = [
   'css/app.css',
   'js/logic.js',
   'js/store.js',
+  'js/yedek.js',
   'js/final.js',
   'js/app.js',
   'manifest.webmanifest',

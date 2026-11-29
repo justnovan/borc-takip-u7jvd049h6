@@ -61,6 +61,7 @@
     state.meta.changedAt = new Date().toISOString();
     try {
       localStorage.setItem(KEY, JSON.stringify(state));
+      if (root.Yedek) root.Yedek.changed();   // otomatik yedek: birkaç saniye içinde şifreli kopya gider
       return true;
     } catch (e) { return false; }
   }

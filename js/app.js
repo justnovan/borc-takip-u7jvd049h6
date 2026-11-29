@@ -1,8 +1,8 @@
 /* Borç Takip — arayüz */
 (function () {
   'use strict';
-  var L = window.Logic, S = window.Store;
-  var VERSION = '1.6.0';
+  var L = window.Logic, S = window.Store, Y = window.Yedek;
+  var VERSION = '1.7.0';
 
   /* ---------- Yardımcılar ---------- */
   function $(sel, el) { return (el || document).querySelector(sel); }
@@ -243,15 +243,6 @@
     var b = book();
     return debts().some(isSample) || b.tx.some(isSample) || b.incomes.some(isSample) || b.plans.some(isSample);
   }
-  function needsBackup() {
-    var m = S.meta(), b = book();
-    var real = debts().filter(function (d) { return !d.sample; }).length + b.tx.filter(function (x) { return !x.sample; }).length + b.incomes.filter(function (x) { return !x.sample; }).length;
-    if (!real) return false;
-    if (!m.lastBackup) return true;
-    var age = L.daysBetween(L.todayStr(new Date(m.lastBackup)), today());   // yerel gün (UTC kayması yok)
-    return age >= 14 && m.changedAt > m.lastBackup;
-  }
-
   function viewHome(t) {
     var all = vdebts(), bk = book(), hasM = L.hasMoney(bk);
     var sampleChip = (all.length || hasM) && hasSample() ? '<button class="sample-chip" data-action="clear-sample">' + I.spark + 'Örnek veri · Temizle</button>' : '';
@@ -268,7 +259,9 @@
       if (soon) out += banner('info', I.bell, '<b>' + soon + ' ödemenin günü geldi.</b>', '', '');
     }
     if (bud.pendingMain) out += banner('info', I.gelir, '<b>' + esc(bud.pendingMain.name) + ' geldi mi?</b> ' + esc(kshort(bud.pendingMain.amount)), 'Geldi', 'income-got', bud.pendingMain.id);
-    if (needsBackup()) out += banner('warn', I.shield, '<b>Yedek almayı unutma.</b>', 'Yedekle', 'backup');
+    // Yedek hatırlatması yok: yedek kendiliğinden alınır. Yalnız 3+ gündür gerçekten alınamıyorsa küçük uyarı.
+    lastWarn = yedekOn() && Y.needsWarn(Y.cfg());
+    if (lastWarn) out += banner('warn', I.shield, '<b>Yedek 3 gündür alınamadı.</b>', 'Bak', 'yedek-open');
 
     out += hasM ? spendCard(bud) + monthMini(t) : setupCard();
     if (!all.length) {
@@ -1035,7 +1028,7 @@
 
   /* ---------- Ayarlar ---------- */
   function viewSettings() {
-    var s = S.settings(), m = S.meta();
+    var s = S.settings();
     var th = s.theme || 'sistem';
     var out = '<header class="topbar"><div><div class="eyebrow">Tercihlerin</div><h1>Ayarlar</h1></div></header>';
     out += '<div class="group-title">Görünüm</div><section class="card set" style="padding-top:12px;padding-bottom:2px"><div class="seg" data-test="tema">' +
@@ -1061,10 +1054,13 @@
     out += '<div class="group-title">Borç sırası</div><section class="card set" data-test="sira-ayar">' +
       '<div class="r"><span class="ic">' + I.flag + '</span><span class="mid">Önerilen sıralama<small>' + SIRA_NOT + '</small></span></div></section>';
 
-    out += '<div class="group-title">Yedek</div><section class="card set">' +
-      '<button class="r" data-action="backup"><span class="ic">' + I.save + '</span><span class="mid">Yedekle<small>' + (m.lastBackup ? 'Son yedek: ' + esc(L.fmtDate(L.todayStr(new Date(m.lastBackup)))) : 'Henüz yedek almadın') + '</small></span>' + I.chev + '</button>' +
-      '<button class="r" data-action="restore"><span class="ic">' + I.restore + '</span><span class="mid">Geri yükle<small>Yedek dosyasından verileri geri getir</small></span>' + I.chev + '</button>' +
-      '</section><p class="set-desc">Verilerin yalnızca bu telefonda saklanır. iPhone uzun süre açılmayan uygulamaların verilerini silebilir; ayda bir yedek alıp dosyayı iCloud Drive\'a kaydetmeni öneririz.</p>';
+    var ys = yedekStatus();
+    out += '<div class="group-title">Yedek</div><section class="card set" data-test="ayar-yedek">' +
+      '<button class="r" data-action="yedek-open" data-test="oto-yedek"><span class="ic' + (ys.kind === 'err' ? ' danger' : '') + '">' + I.shield + '</span><span class="mid">Otomatik yedek<small class="ys-' + ys.kind + '" data-test="yedek-durum">' + esc(ys.text) + '</small></span>' + I.chev + '</button>' +
+      '<button class="r" data-action="yedek-restore" data-test="yedekten-yukle"><span class="ic">' + I.restore + '</span><span class="mid">Yedekten geri yükle<small>Tarih seç, o günkü verilerin geri gelsin</small></span>' + I.chev + '</button>' +
+      '<button class="r" data-action="backup"><span class="ic">' + I.save + '</span><span class="mid">Dosyaya kaydet<small>İstersen verilerini dosya olarak da sakla</small></span>' + I.chev + '</button>' +
+      '<button class="r" data-action="restore"><span class="ic">' + I.restore + '</span><span class="mid">Dosyadan geri yükle</span>' + I.chev + '</button>' +
+      '</section><p class="set-desc">Verilerin değiştikçe şifrelenip kendiliğinden yedeklenir, senin bir şey yapman gerekmez. Yedeği yalnız kurtarma kodun açar; kodu Otomatik yedek bölümünden görüp bir yere kaydet.</p>';
 
     out += '<div class="group-title">Genel</div><section class="card set">' +
       '<div class="r"><span class="ic">' + I.bell + '</span><span class="mid">Hatırlatma<small>Uygulamayı açınca üstte uyarı görürsün; destekleniyorsa simgede kırmızı sayı çıkar.</small></span></div>' +
@@ -1076,7 +1072,7 @@
         : '<button class="r" data-action="sample"><span class="ic">' + I.spark + '</span><span class="mid">Örnek verilerle dene<small>Hazır borç, maaş ve harcamalar ekler. "Temizle" ile hepsi gider, senin verilerin kalır.</small></span>' + I.chev + '</button>') +
       '<button class="r danger" data-action="wipe"><span class="ic danger">' + I.trash + '</span><span class="mid">Tüm veriyi sil</span></button>' +
       '</section>';
-    out += '<p class="foot-note"><span data-action="version-tap" data-test="surum" style="display:inline-block;padding:12px 10px;margin:-12px -10px">Borç Takip · sürüm ' + VERSION + '</span><br>Hesap yok. Hiçbir bilgin bir yere gönderilmez; internetten yalnız dolar kuru alınır.</p>';
+    out += '<p class="foot-note"><span data-action="version-tap" data-test="surum" style="display:inline-block;padding:12px 10px;margin:-12px -10px">Borç Takip · sürüm ' + VERSION + '</span><br>Hesap yok. Verilerin telefonunda durur; yedeği şifreli gider, kimse okuyamaz.</p>';
     return out;
   }
 
@@ -1636,21 +1632,24 @@
     });
     inp.click();
   }
-  function restoreText(text) {
+  function restoreText(text, title) {
     var obj = null;
-    try { obj = JSON.parse(text); } catch (e) { obj = null; }
+    try { obj = typeof text === 'string' ? JSON.parse(text) : text; } catch (e) { obj = null; }
     var err = L.validateBackup(obj);
     if (err) { dialog({ title: 'Geri yüklenemedi', text: esc(err), ok: 'Tamam', onOk: function () { return true; } }); return; }
     // Eski yedek (sürüm 1) yalnız borç içerir: kasa ve gelirlere dokunulmaz. Yeni yedek her şeyi geri getirir.
     var st = L.migrate(obj), withMoney = (+obj.version || 1) >= 2;
     var cur = debts().length;
     var moneyTxt = withMoney ? ' ' + st.incomes.length + ' gelir ve ' + st.tx.length + ' hareket de var.' : ' (Eski yedek: içinde yalnız borçlar var; kasan ve gelirlerin olduğu gibi kalır.)';
+    var had = cur || L.hasMoney(book());
     dialog({
-      title: 'Yedek geri yüklensin mi?',
-      text: 'Yedekte ' + st.debts.length + ' borç var.' + moneyTxt + (cur || L.hasMoney(book()) ? ' Şu anki ' + (withMoney ? 'bütün verilerin' : 'borçların') + ' yedektekilerle değiştirilecek.' : ''),
+      title: title || 'Yedek geri yüklensin mi?', test: 'geri-yukle-onay',
+      text: 'Yedekte ' + st.debts.length + ' borç var.' + moneyTxt + (had ? ' Şu anki ' + (withMoney ? 'bütün verilerin' : 'borçların') + ' yedektekilerle değiştirilecek. Şimdiki hâli ayrı bir yere kopyalanır, istersen geri dönersin.' : ''),
       ok: 'Geri yükle',
       onOk: function () {
         var t = today();
+        if (had) snapshotNow();
+        closeSheet(true);
         S.replaceAll(st.debts.map(function (d) { return L.normalize(d, t); }), obj.settings || null, {},
           withMoney ? { tx: st.tx, incomes: st.incomes, plans: st.plans } : null);
         applyTheme();
@@ -1659,6 +1658,131 @@
         toast(st.debts.length + ' borç' + (withMoney ? ', ' + st.incomes.length + ' gelir, ' + st.tx.length + ' hareket' : '') + ' geri yüklendi.');
         return true;
       }
+    });
+  }
+
+  /* ---------- Otomatik yedek (js/yedek.js) ---------- */
+  var SNAP_KEY = S.KEY + '-geri-yukleme-oncesi';   // geri yüklemeden önceki hâller (en çok 3)
+  function snapshots() { try { var a = JSON.parse(localStorage.getItem(SNAP_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+  function snapshotNow() {
+    var raw = localStorage.getItem(S.KEY);
+    if (!raw) return;
+    var a = snapshots();
+    a.unshift({ at: new Date().toISOString(), raw: raw });
+    try { localStorage.setItem(SNAP_KEY, JSON.stringify(a.slice(0, 3))); } catch (e) { try { localStorage.setItem(SNAP_KEY, JSON.stringify(a.slice(0, 1))); } catch (e2) { /* yer yok */ } }
+  }
+  /* Testte (otomasyon tarayıcısı) sunucuya kendiliğinden yedek gitmez; ?yedek=<adres> verilirse o sunucu kullanılır */
+  function yedekOn() {
+    var q = /[?&]yedek=([^&]*)/.exec(location.search);
+    if (q) return q[1] !== 'kapali';
+    return !navigator.webdriver && !!(window.crypto && window.crypto.subtle) && typeof fetch === 'function';
+  }
+  function yedekStatus() {
+    if (!yedekOn()) return { kind: 'off', text: window.crypto && window.crypto.subtle ? 'Bu açılışta kapalı (deneme)' : 'Bu tarayıcı desteklemiyor' };
+    return Y.statusOf(Y.cfg());
+  }
+  function yedekRefresh() {
+    var mine = sheetOpen && sheetOpen.querySelector('[data-test="yedek-sayfa"]');
+    if (mine) openYedek();
+    else if (sheetOpen) return;   // başka bir form açıkken arkadaki ekrana dokunma
+    var w = Y.needsWarn(Y.cfg());
+    if (ui.tab === 'ayarlar' || (ui.tab === 'ana' && w !== lastWarn)) render();
+  }
+  var lastWarn = false;
+  function openYedek() {
+    var c = Y.cfg(), ys = yedekStatus();
+    var rows = [['Durum', '<span class="ys-' + ys.kind + '">' + esc(ys.text) + '</span>'],
+      ['Sunucudaki kopya', c.count ? c.count + ' tarih' : '—'],
+      ['Ne zaman', 'Her değişiklikte ve her gün']];
+    var html = '<div class="grab"></div><div class="sheet-head"><h3>Otomatik yedek</h3><button class="icon-btn" data-action="close" aria-label="Kapat">' + I.close + '</button></div>' +
+      '<div class="sheet-body" data-test="yedek-sayfa"><section class="card kv">' + rows.map(function (r) { return '<div class="r"><span>' + r[0] + '</span><b>' + r[1] + '</b></div>'; }).join('') + '</section>' +
+      '<div class="btn-row" style="margin-top:4px"><button class="btn primary" data-action="yedek-now" data-test="simdi-yedekle"' + (yedekOn() ? '' : ' disabled') + '>Şimdi yedekle</button><button class="btn soft" data-action="yedek-restore">Geri yükle</button></div>' +
+      '<div class="group-title" style="margin-top:18px">Kurtarma kodu</div>' +
+      '<section class="card code-card"><div class="code" data-test="kurtarma-kodu">' + (ui.showCode ? esc(c.code.slice(0, 19)) + '-<br>' + esc(c.code.slice(20)) : '••••-••••-••••-••••') + '</div>' +
+      '<div class="btn-row"><button class="btn plain" data-action="code-toggle">' + (ui.showCode ? 'Gizle' : 'Göster') + '</button><button class="btn plain" data-action="code-copy">Kopyala</button></div></section>' +
+      '<p class="set-desc">Yedek bu kodla şifrelenir; sunucu bile açamaz. Telefon silinirse yedeği yalnız bu kodla geri getirirsin, kod kaybolursa yedek açılamaz. Kodu Notlar\'a ya da şifre uygulamana kaydet.</p>' +
+      '<div style="height:calc(var(--sab) + 6px)"></div></div>';
+    if (sheetOpen && sheetOpen.querySelector('[data-test="yedek-sayfa"]')) { $('.sheet', sheetOpen).innerHTML = html; return; }
+    openSheet(html);
+  }
+  function yedekNow() {
+    toast('Yedekleniyor…', '', null, 1500);
+    Y.sync(true).then(function (ok) {
+      yedekRefresh();
+      var c = Y.cfg();
+      toast(ok ? 'Yedeklendi · <b>' + esc(Y.when(c.ok)) + '</b>' : esc(Y.statusOf(c).text));
+    });
+  }
+  function codeCopy() {
+    var code = Y.cfg().code;
+    function ok() { toast('Kurtarma kodu kopyalandı.'); }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(code).then(ok, function () { ui.showCode = true; openYedek(); toast('Kopyalanamadı; kodu ekrandan yaz.'); });
+    else { ui.showCode = true; openYedek(); }
+  }
+  var AYLAR = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
+  function longWhen(iso) { var d = new Date(iso); return d.getDate() + ' ' + AYLAR[d.getMonth()] + ' ' + d.getFullYear() + ' · ' + ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); }
+  function restoreSheet(inner) {
+    var html = '<div class="grab"></div><div class="sheet-head"><h3>Yedekten geri yükle</h3><button class="icon-btn" data-action="close" aria-label="Kapat">' + I.close + '</button></div>' +
+      '<div class="sheet-body" data-test="geri-yukle-sayfa">' + inner + '<div style="height:calc(var(--sab) + 6px)"></div></div>';
+    if (sheetOpen && sheetOpen.querySelector('[data-test="geri-yukle-sayfa"]')) $('.sheet', sheetOpen).innerHTML = html;
+    else openSheet(html, { full: true });
+  }
+  var lastList = [];
+  function openYedekRestore(code) {
+    if (!yedekOn()) { toast('Otomatik yedek bu açılışta kapalı.'); return; }
+    restoreSheet('<p class="set-desc" data-test="yukleniyor">Yedekler getiriliyor…</p>');
+    var snaps = snapshots();
+    var foot = (snaps.length ? '<div class="group-title" style="margin-top:18px">Geri yüklemeden önceki hâli</div><section class="card set">' +
+        snaps.map(function (s, i) { return '<button class="r" data-action="snap-restore" data-id="' + i + '"><span class="ic">' + I.restore + '</span><span class="mid">' + esc(longWhen(s.at)) + '<small>Geri yüklemeden hemen önceki verilerin</small></span>' + I.chev + '</button>'; }).join('') + '</section>' : '') +
+      '<button class="btn plain" data-action="code-enter" style="margin-top:16px" data-test="kod-gir">Kurtarma koduyla yükle</button><p class="set-desc" style="text-align:center">Yeni telefona geçtiysen eski telefondaki kodu gir.</p>';
+    Y.list(code).then(function (l) {
+      lastList = l;
+      if (!l.length) { restoreSheet('<p class="set-desc">Henüz sunucuda yedek yok.</p>' + foot); return; }
+      restoreSheet('<p class="set-desc" style="margin:0 8px 10px">Hangi tarihteki verilerin geri gelsin? Seçince önce onay istenir.</p><section class="card set" data-test="yedek-liste">' +
+        l.map(function (x, i) { return '<button class="r" data-action="yedek-pick" data-id="' + i + '"><span class="ic">' + I.cal + '</span><span class="mid">' + esc(Y.when(x.at).replace(/^./, function (c) { return c.toLocaleUpperCase('tr'); })) + '<small>' + esc(longWhen(x.at).split(' · ')[0]) + '</small></span>' + I.chev + '</button>'; }).join('') +
+        '</section>' + foot);
+    }, function (e) {
+      var k = e && e.kind;
+      restoreSheet('<p class="set-desc">' + (k === 'yok' ? 'Bu kodla sunucuda yedek bulunamadı.' : k === 'internet' ? 'İnternet yok. Bağlanınca tekrar dene.' : 'Yedek sunucusuna ulaşılamadı. Biraz sonra tekrar dene.') + '</p>' + foot);
+    });
+  }
+  function yedekPick(i) {
+    var x = lastList[i];
+    if (!x) return;
+    toast('Yedek açılıyor…', '', null, 1500);
+    Y.fetchOne(x.ad).then(function (obj) {
+      restoreText(obj, longWhen(x.at) + ' yedeği geri yüklensin mi?');
+    }, function () { toast('Bu yedek açılamadı.'); });
+  }
+  function snapRestore(i) {
+    var s = snapshots()[i];
+    if (!s) return;
+    var obj = null;
+    try { obj = JSON.parse(s.raw); } catch (e) { obj = null; }
+    if (obj) obj.app = 'borc-takip';
+    restoreText(obj, 'Geri yüklemeden önceki hâline dönülsün mü?');
+  }
+  function codeEnter() {
+    var html = '<div class="grab"></div><div class="sheet-head"><h3>Kurtarma kodunu gir</h3><button class="icon-btn" data-action="close" aria-label="Kapat">' + I.close + '</button></div>' +
+      '<div class="sheet-body" data-test="kod-sayfa"><div class="field"><label for="kod-in">Eski telefonundaki 32 haneli kod</label>' +
+      '<input class="input code-in" id="kod-in" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-…"><div class="err hidden" id="kod-err"></div>' +
+      '<div class="hint">Bundan sonra bu telefonun yedekleri de bu koda gider.</div></div>' +
+      '<button class="btn primary" data-action="code-use" data-test="kod-kullan">Yedekleri göster</button><div style="height:calc(var(--sab) + 6px)"></div></div>';
+    openSheet(html);
+    setTimeout(function () { var i = $('#kod-in'); if (i) i.focus(); }, 60);
+  }
+  function codeUse() {
+    var v = $('#kod-in') ? $('#kod-in').value : '';
+    var c = Y.normCode(v), e = $('#kod-err');
+    if (!c) { e.textContent = 'Kod 32 harf ve rakamdan oluşur; tekrar bak.'; e.classList.remove('hidden'); return; }
+    Y.list(c).then(function () {
+      Y.useCode(c);
+      ui.showCode = false;
+      closeSheet(true);
+      openYedekRestore();
+    }, function (er) {
+      e.textContent = er && er.kind === 'yok' ? 'Bu kodla yedek bulunamadı.' : 'Sunucuya ulaşılamadı, internetini kontrol et.';
+      e.classList.remove('hidden');
     });
   }
 
@@ -1830,6 +1954,15 @@
       case 'clear-sample': clearSample(); break;
       case 'backup': backup(); break;
       case 'restore': restore(); break;
+      case 'yedek-open': closeSheet(true); openYedek(); break;
+      case 'yedek-now': yedekNow(); break;
+      case 'yedek-restore': closeSheet(true); openYedekRestore(); break;
+      case 'yedek-pick': yedekPick(+b.getAttribute('data-id')); break;
+      case 'snap-restore': snapRestore(+b.getAttribute('data-id')); break;
+      case 'code-toggle': ui.showCode = !ui.showCode; openYedek(); break;
+      case 'code-copy': codeCopy(); break;
+      case 'code-enter': closeSheet(true); codeEnter(); break;
+      case 'code-use': codeUse(); break;
       case 'wipe': wipe(); break;
       case 'theme': setTheme(b.getAttribute('data-v')); break;
       case 'filter': ui.filter = b.getAttribute('data-f'); render(); break;
@@ -1904,6 +2037,11 @@
   render(true);
   refreshRateIfNeeded();
   window.addEventListener('online', refreshRateIfNeeded);
+  // Otomatik yedek: veri değişince ~20 sn sonra, açılışta, öne gelişte, internet gelince ve günde en az bir kez
+  if (yedekOn()) {
+    var dq = /[?&]yedekbekle=(\d+)/.exec(location.search);   // testte bekleme süresi kısaltılabilir
+    Y.start({ getData: S.exportData, onStatus: yedekRefresh, debounce: dq ? +dq[1] : null });
+  }
   if (/[?&]final=1/.test(location.search)) setTimeout(function () { Final.show({ preview: true }); }, 300);
   if (navigator.storage && navigator.storage.persist) { try { navigator.storage.persist().catch(function () { }); } catch (e) { /* yok say */ } }
 
@@ -1943,6 +2081,6 @@
     restoreText: restoreText, showFinal: function () { Final.show({ preview: true }); }, theme: function () { return S.settings().theme; },
     openExpense: function () { openExpense(); }, openIncome: function () { openIncome(); }, openAddMenu: openAddMenu,
     budget: function () { return L.budget(book(), debts(), today(), rate()); }, cash: cashNow, today: today,
-    rate: rate, viewCur: viewCur, fetchRate: fetchRate
+    rate: rate, viewCur: viewCur, fetchRate: fetchRate, yedekOn: yedekOn, yedekStatus: yedekStatus
   };
 })();
