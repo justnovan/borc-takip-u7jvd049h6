@@ -48,6 +48,7 @@
   function fmtDate(s) { var p = parse(s); return pad(p.d) + '.' + pad(p.m) + '.' + p.y; }
   function fmtDayMonth(s) { var p = parse(s); return p.d + ' ' + AYLAR[p.m - 1]; }
   function fmtMonthYear(s) { var p = parse(s); return AYLAR[p.m - 1] + ' ' + p.y; }
+  function fmtFull(s) { var p = parse(s); return p.d + ' ' + AYLAR[p.m - 1] + ' ' + p.y; }
   function fmtLong(s) {
     var p = parse(s);
     var w = new Date(Date.UTC(p.y, p.m - 1, p.d)).getUTCDay();
@@ -154,8 +155,44 @@
     if (o.cur !== 'USD') delete o.cur;   // TL borçta alan hiç yazılmaz (eski kayıtlarla birebir aynı kalır)
     if (o.done == null) o.done = false;
     if (o.balance <= EPS || (o.plan === 'taksit' && o.count > 0 && o.paidCount >= o.count)) o.done = true;
+    if (!isDate(o.start)) { var st0 = inferStart(o); if (st0) o.start = st0; else delete o.start; }
     return o;
   }
+
+  /* ---------- Başlangıç tarihi (1.6.0) ----------
+     start: borcun başladığı gün ('YYYY-AA-GG'). Taksitler "başlangıçtan sonraki ilk ödeme günü"nden
+     itibaren her ay sayılır (başlangıç = bugün ise eski davranışla birebir aynı ilk tarih çıkar).
+     Geçmişe başlayan taksitli borçta vadesi geçmiş taksitler "ödendi" sayılır (kasaya hiçbir hareket yazılmaz;
+     kullanıcı "Kaçı ödendi?" ile değiştirebilir). */
+  function installmentDate(start, day, k) { return addMonths(firstDueFrom(start, day), Math.max(1, k) - 1, day); }
+  /* Vadesi bugünden önce geçmiş taksit sayısı (count verilirse en çok count) */
+  function passedInstallments(start, day, today, count) {
+    if (!isDate(start) || !(day >= 1)) return 0;
+    var first = firstDueFrom(start, day);
+    if (first >= today) return 0;
+    var n = Math.max(1, monthsDiff(first, today) + 1);
+    while (n > 0 && addMonths(first, n - 1, day) >= today) n--;
+    return count > 0 ? Math.min(n, count) : n;
+  }
+  /* Başlangıca göre sıradaki ödeme günü. taksit: (ödenen + 1). taksit; aylık: başlangıç ya da bugünden sonraki ilk gün. */
+  function nextDueFromStart(d, today) {
+    if (d.plan === 'tek') return d.dueDate || d.nextDue;
+    if (!isDate(d.start)) return firstDueFrom(today, d.day);
+    if (d.plan === 'taksit') return installmentDate(d.start, d.day, (d.paidCount || 0) + 1);
+    return firstDueFrom(d.start > today ? d.start : today, d.day);
+  }
+  /* Başlangıcı olmayan eski kayıt için: kayıt günü ile mevcut takvimin ima ettiği ilk ödeme gününden erken olanı */
+  function inferStart(d) {
+    var c = null;
+    if (d && d.createdAt) { var t = new Date(d.createdAt); if (!isNaN(t.getTime())) c = todayStr(t); }
+    var imp = null;
+    if (d && isDate(d.nextDue)) {
+      imp = d.plan === 'tek' || !(d.day >= 1) ? d.nextDue : addMonths(d.nextDue, -Math.max(0, parseInt(d.paidCount, 10) || 0), d.day);
+    }
+    if (c && imp) return imp < c ? imp : c;
+    return c || imp || null;
+  }
+  function startOf(d) { return d && isDate(d.start) ? d.start : inferStart(d); }
 
   function dueAmount(d) {
     if (d.done) return 0;
@@ -395,7 +432,7 @@
        kasa = elle düzeltmeler + gelen gelirler − harcamalar − kasadan ödenen borçlar
      Bu yüzden silme, düzenleme ve geri almada kasa kendiliğinden doğru kalır.
      ===================================================================== */
-  var DATA_VERSION = 4;   // 3: borçta isteğe bağlı para birimi (cur: 'USD') · 4: gelir, harcama ve planda da; eski kayıtlar değişmeden TL kalır
+  var DATA_VERSION = 5;   // 3: borçta isteğe bağlı para birimi (cur: 'USD') · 4: gelir, harcama ve planda da; eski kayıtlar değişmeden TL kalır · 5: borçta başlangıç tarihi (start)
   var MAX_K = 10000000000; // 100.000.000,00 ₺
   var CATS = [
     { id: 'market', label: 'Market' }, { id: 'yemek', label: 'Yemek' }, { id: 'ulasim', label: 'Ulaşım' },
@@ -771,6 +808,13 @@
     st.tx = Array.isArray(st.tx) ? st.tx.filter(validTx) : [];
     st.incomes = Array.isArray(st.incomes) ? st.incomes.filter(validIncome) : [];
     st.plans = Array.isArray(st.plans) ? st.plans.filter(validPlan) : [];
+    // 5: her borca başlangıç tarihi (yoksa kayıt gününden / mevcut takvimden çıkarılır; başka alana dokunulmaz)
+    st.debts = st.debts.map(function (d) {
+      if (!d || typeof d !== 'object' || isDate(d.start)) return d;
+      var o = clone(d), s = inferStart(o);
+      if (s) o.start = s; else delete o.start;
+      return o;
+    });
     st.version = Math.max(v, DATA_VERSION);
     return st;
   }
@@ -813,7 +857,8 @@
     AYLAR: AYLAR, AYLAR_KISA: AYLAR_KISA, round2: round2,
     parse: parse, make: make, isDate: isDate, todayStr: todayStr, daysInMonth: daysInMonth, daysBetween: daysBetween,
     addDays: addDays, addMonths: addMonths, firstDueFrom: firstDueFrom, monthsDiff: monthsDiff,
-    fmtDate: fmtDate, fmtDayMonth: fmtDayMonth, fmtMonthYear: fmtMonthYear, fmtLong: fmtLong, relLabel: relLabel,
+    fmtDate: fmtDate, fmtDayMonth: fmtDayMonth, fmtMonthYear: fmtMonthYear, fmtLong: fmtLong, fmtFull: fmtFull, relLabel: relLabel,
+    installmentDate: installmentDate, passedInstallments: passedInstallments, nextDueFromStart: nextDueFromStart, inferStart: inferStart, startOf: startOf,
     fmtMoney: fmtMoney, parseAmount: parseAmount,
     normalize: normalize, dueAmount: dueAmount, applyPayment: applyPayment, undoLast: undoLast,
     status: status, bucketOf: bucketOf, prioritize: prioritize, siralamaPuani: siralamaPuani, onerilenSira: onerilenSira, KUCUK_BORC: KUCUK_BORC,

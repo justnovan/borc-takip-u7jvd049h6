@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var L = window.Logic, S = window.Store;
-  var VERSION = '1.5.0';
+  var VERSION = '1.6.0';
 
   /* ---------- Yardımcılar ---------- */
   function $(sel, el) { return (el || document).querySelector(sel); }
@@ -1022,8 +1022,10 @@
       ? '<span class="done-badge">' + 'Bitti' + '</span>'
       : '<div class="when ' + whenCls(st) + '" style="font-size:13px;font-weight:700;' + (st.overdue ? 'color:var(--danger)' : '') + '">' + esc(st.label) + '</div>';
     var foot = d.plan === 'taksit' ? d.paidCount + '/' + d.count + ' taksit ödendi' : pct(p) + ' ödendi';
+    var bas = L.startOf(d);
     return '<button class="card debt-card" data-action="detail" data-id="' + d.id + '">' +
-      '<div class="head">' + avatar(d, !d.done && st.overdue) + '<div class="mid"><div class="t">' + esc(d.name) + '</div><div class="s">' + esc(TYPES[typeOf(d)].label) + ' · ' + esc(PLANS[d.plan]) + '</div></div>' + right + '</div>' +
+      '<div class="head">' + avatar(d, !d.done && st.overdue) + '<div class="mid"><div class="t">' + esc(d.name) + '</div><div class="s">' + esc(TYPES[typeOf(d)].label) + ' · ' + esc(PLANS[d.plan]) + '</div>' +
+      (bas ? '<div class="s since" data-test="kart-baslangic">Başlangıç: ' + esc(L.fmtFull(bas)) + '</div>' : '') + '</div>' + right + '</div>' +
       '<div class="figs"><div><div class="k">Kalan</div><div class="v">' + money(d.balance) + '</div>' + origNote(d) + '</div>' +
       '<div class="r"><div class="k">Toplam</div><div class="v num">' + esc(fmtV(d.total)) + '</div></div></div>' +
       '<div class="bar"><i style="width:' + Math.round(p * 100) + '%"></i></div>' +
@@ -1115,6 +1117,8 @@
       rows.push([d.plan === 'tek' ? 'Ödenecek tutar' : 'Bu dönem ödenecek', esc(fmtV(st.due))]);
     }
     rows.push(['Toplam borç', esc(fmtV(d.total))]);
+    var bas = L.startOf(d);
+    if (bas) rows.push(['Başlangıç', '<time data-test="baslangic" datetime="' + esc(bas) + '">' + esc(L.fmtFull(bas)) + '</time>']);
     if (d.converted || d.origCur === 'USD') rows.push(['Para birimi', d.origCur === 'USD' ? 'Dolar ($)' : 'TL (₺)']);
     if (d.converted) rows.push(['Asıl tutar', esc(L.fmtMoney(d.orig.balance, false, d.origCur)) + ' kalan · ' + esc(L.fmtMoney(d.orig.total, false, d.origCur)) + ' toplam']);
     if (d.converted) rows.push(['Kur', esc(rateText())]);
@@ -1325,8 +1329,11 @@
         more2: !!(existing.rate != null || existing.note), more3: false, errors: {},
         cur: L.curOf(existing), curLocked: !!(existing.payments && existing.payments.length)
       };
+      F.start = L.startOf(existing) || t; F.start0 = F.start; F.nextDue0 = F.nextDue; F.balance0 = F.balance;
+      F.autoPaid = false; F.hasPays = !!(existing.payments && existing.payments.length); F.startTouched = true;
     } else {
       F = { step: 1, type: '', name: '', total: '', balance: '', rate: '', note: '', plan: '', amount: '', count: '', paidCount: '', day: '', dueDate: '', nextDue: '', more2: false, more3: false, errors: {}, cur: 'TRY', curLocked: false };
+      F.start = t; F.start0 = ''; F.nextDue0 = ''; F.autoPaid = true; F.hasPays = false; F.startTouched = false;
     }
     var w = openSheet('<div id="form"></div>', { full: true, noBackdropClose: true });
     w.querySelector('.sheet').setAttribute('data-test', 'form');
@@ -1376,6 +1383,7 @@
         curField() +
         fieldMoney('total', 'Toplam borç', { big: true, ph: '0', hint: F.type === 'kart' ? 'Kartın güncel toplam borcu' : 'Başta aldığın / borçlandığın toplam tutar' }) +
         '<div id="f-conv">' + convHint() + '</div>' +
+        fieldText('start', 'Başlangıç tarihi', { type: 'date', hint: 'Borcun başladığı gün. Geçmiş bir gün de seçebilirsin.' }) +
         '<button class="more-btn' + (F.more2 ? ' open' : '') + '" data-f="more2">' + I.down + (F.more2 ? 'Daha az' : 'Daha fazla') + '</button>' +
         (F.more2 ? fieldMoney('balance', 'Şu an kalan borç', { ph: 'Boş bırakabilirsin', hint: 'Bir kısmını ödediysen kalanı yaz. Boş kalırsa hesaplanır.' }) +
           fieldText('rate', 'Faiz oranı (%)', { mode: 'decimal', ph: 'Örn. 3,5' }) +
@@ -1432,8 +1440,9 @@
       var left = Math.max(0, c - pc);
       var txt = c + ' × ' + L.fmtMoney(amt, false, F.cur) + ' = <b>' + L.fmtMoney(amt * c, false, F.cur) + '</b>';
       if (left > 0 && F.day) {
-        var first = F.nextDue || L.firstDueFrom(today(), +F.day);
-        txt += '<br>Kalan ' + left + ' taksit · son ödeme ' + L.fmtMonthYear(L.addMonths(first, left - 1, +F.day));
+        var first = formNextDue();
+        txt += '<br>Kalan ' + left + ' taksit · sıradaki ' + L.fmtFull(first) + ' · son ödeme ' + L.fmtMonthYear(L.addMonths(first, left - 1, +F.day));
+        if (F.autoPaid && pc > 0) txt += '<br><span data-test="gecmis-taksit">Başlangıçtan bu yana ' + pc + ' taksitin günü geçti, ödendi saydım. Ödemediysen "Kaçı ödendi?" kutusunu değiştir.</span>';
       }
       return txt;
     }
@@ -1441,9 +1450,36 @@
       var bal = L.parseAmount(F.balance); if (!(bal > 0)) bal = tot;
       if (!(amt > 0) || !(bal > 0)) return '';
       var n = Math.ceil(bal / amt - 1e-9);
-      return 'Bu hızla yaklaşık <b>' + n + ' ayda</b> biter' + (F.day ? ' · ' + L.fmtMonthYear(L.addMonths(F.nextDue || L.firstDueFrom(today(), +F.day), n - 1, +F.day)) : '') + '.';
+      return 'Bu hızla yaklaşık <b>' + n + ' ayda</b> biter' + (F.day ? ' · ' + L.fmtMonthYear(L.addMonths(formNextDue(), n - 1, +F.day)) : '') + '.';
     }
     return '';
+  }
+
+  /* Başlangıç tarihi ile "Kaçı ödendi?" uyumu: başlangıç seçilince vadesi geçmiş taksitler kutuya yazılır
+     (kullanıcı kutuya kendisi yazana kadar). Ödemesi kayıtlı borçta ödenen sayısı elle değişir, otomatik değil. */
+  function syncPaid() {
+    if (!F || !F.autoPaid || F.plan !== 'taksit' || !L.isDate(F.start)) return;
+    var c = parseInt(F.count, 10), n = L.passedInstallments(F.start, +F.day, today(), c > 0 ? c : 0);
+    if (c > 0) n = Math.min(n, c - 1);
+    F.paidCount = n > 0 ? String(n) : (F.editId ? '0' : '');
+    var inp = $('#f-paidCount'); if (inp && inp.value !== F.paidCount) inp.value = F.paidCount;
+  }
+  /* Formdaki bilgilere göre sıradaki ödeme günü (kaydetme ve özet aynı hesabı kullanır) */
+  function formStart() {
+    var day = +F.day, pc = parseInt(F.paidCount, 10) || 0;
+    // Başlangıca hiç dokunulmadan "Kaçı ödendi?" yazıldıysa başlangıç geriye çekilir (eski davranış: sıradaki ödeme bu ay)
+    if (!F.editId && !F.startTouched && F.plan === 'taksit' && pc > 0 && day) return L.addMonths(L.firstDueFrom(today(), day), -pc, day);
+    return L.isDate(F.start) ? F.start : today();
+  }
+  function formNextDue() {
+    if (F.plan === 'tek') return F.dueDate;
+    var day = +F.day, t = today();
+    if (!day) return '';
+    if (L.isDate(F.nextDue) && F.nextDue !== F.nextDue0) return F.nextDue;   // elle seçilmiş sıradaki ödeme
+    var old = F.editId ? S.find(F.editId) : null, pc = parseInt(F.paidCount, 10) || 0;
+    var same = old && old.plan === F.plan && +old.day === day && F.start === F.start0 && (F.plan !== 'taksit' || (old.paidCount || 0) === pc);
+    if (same && L.isDate(old.nextDue)) return old.nextDue;
+    return L.nextDueFromStart({ plan: F.plan, start: formStart(), day: day, paidCount: pc }, t);
   }
 
   function readInputs() {
@@ -1459,6 +1495,7 @@
         if (isNaN(b) || b < 0) e.balance = 'Geçerli bir tutar yaz.';
         else if (b > L.parseAmount(F.total) + 0.005) e.balance = 'Kalan borç toplamdan büyük olamaz.';
       }
+      if (!L.isDate(F.start) || F.start < '1950-01-01' || F.start > '2100-12-31') e.start = 'Bir tarih seç.';
       if (String(F.rate).trim() !== '' && (isNaN(L.parseAmount(F.rate)) || L.parseAmount(F.rate) < 0)) e.rate = 'Sadece sayı yaz, örn. 3,5';
     }
     if (step === 3) {
@@ -1473,6 +1510,7 @@
         if (!(L.parseAmount(F.amount) > 0)) e.amount = 'Aylık tutarı yaz.';
         if (!F.day) e.day = 'Gün seç.';
       } else if (!L.isDate(F.dueDate)) e.dueDate = 'Tarih seç.';
+      else if (L.isDate(F.start) && F.dueDate < F.start) e.dueDate = 'Başlangıç tarihinden önce olamaz.';
       if (F.nextDue && !L.isDate(F.nextDue)) e.nextDue = 'Tarih seç.';
     }
     F.errors = e;
@@ -1497,17 +1535,23 @@
       d.paidCount = parseInt(F.paidCount, 10) || 0;
       d.amount = L.parseAmount(F.amount) > 0 ? L.parseAmount(F.amount) : L.round2(tot / d.count);
       d.day = +F.day;
-      d.nextDue = F.nextDue || (old && old.plan !== 'tek' && +old.day === d.day ? old.nextDue : L.firstDueFrom(t, d.day));
+      d.nextDue = formNextDue();
+      d.start = formStart();
+      // Düzenlemede ödenen taksit sayısı değiştiyse (ör. başlangıç değişti) ve kalan borca elle dokunulmadıysa kalan da o kadar değişir
+      if (old && old.plan === 'taksit' && old.paidCount !== d.paidCount && F.balance === F.balance0 && old.amount === d.amount && old.count === d.count) {
+        d.balance = L.round2(Math.max(0, Math.min(d.total, old.balance - (d.paidCount - old.paidCount) * d.amount)));
+      }
       if (d.balance == null && old && old.paidCount === d.paidCount && old.count === d.count && old.amount === d.amount) d.balance = old.balance;
     } else if (F.plan === 'aylik') {
       d.amount = L.parseAmount(F.amount); d.day = +F.day; d.count = 0; d.paidCount = old ? old.paidCount : 0;
-      d.nextDue = F.nextDue || (old && old.plan !== 'tek' && +old.day === d.day ? old.nextDue : L.firstDueFrom(t, d.day));
+      d.nextDue = formNextDue();
+      d.start = formStart();
       if (d.balance == null && old) d.balance = old.balance;
     } else {
       d.amount = 0; d.count = 0; d.paidCount = 0; d.nextDue = F.dueDate; d.dueDate = F.dueDate;
+      d.start = formStart();
       if (d.balance == null && old) d.balance = old.balance;
-    }
-    d.done = false;
+    }    d.done = false;
     var n = L.normalize(d, t);
     if (n.done && !(old && old.done)) n.doneAt = t;
     if (old && old.sample) n.sample = true;
@@ -1528,10 +1572,10 @@
       if (!F.editId || !F.plan) F.plan = TYPES[nt].plan;
       F.type = nt; F.step = 2;
     } else if (a === 'back') { F.step -= 1; F.errors = {}; }
-    else if (a === 'next') { if (validate(2)) { F.step = 3; if (!F.plan) F.plan = TYPES[F.type].plan; } }
+    else if (a === 'next') { if (validate(2)) { F.step = 3; if (!F.plan) F.plan = TYPES[F.type].plan; syncPaid(); } }
     else if (a === 'more2') F.more2 = !F.more2;
     else if (a === 'more3') F.more3 = !F.more3;
-    else if (a === 'plan') { F.plan = btn.getAttribute('data-v'); F.errors = {}; }
+    else if (a === 'plan') { F.plan = btn.getAttribute('data-v'); F.errors = {}; syncPaid(); }
     else if (a === 'cur') {
       if (F.curLocked) return;
       F.cur = btn.getAttribute('data-v') === 'USD' ? 'USD' : 'TRY';
@@ -1813,6 +1857,9 @@
     if (el && el.id === 'g-amount' && G) { G.amount = el.value; var gc = $('#g-conv'); if (gc) gc.innerHTML = incConv(); return; }
     if (!F || !el.getAttribute || !el.getAttribute('data-k') || !$('#form') || !$('#form').contains(el)) return;
     F[el.getAttribute('data-k')] = el.value;
+    if (el.id === 'f-paidCount') F.autoPaid = false;
+    if (el.id === 'f-start') { F.startTouched = true; if (!F.hasPays && (!F.editId || F.start !== F.start0)) F.autoPaid = true; }
+    if (el.id === 'f-count') syncPaid();
     if (el.id === 'f-total') { var cv = $('#f-conv'); if (cv) cv.innerHTML = convHint(); }
     if (el.classList.contains('bad')) { el.classList.remove('bad'); var er = el.closest('.field') && el.closest('.field').querySelector('.err'); if (er) er.parentNode.removeChild(er); delete F.errors[el.getAttribute('data-k')]; }
     if (F.step === 3) {
@@ -1825,7 +1872,8 @@
   document.addEventListener('change', function (ev) {
     var el = ev.target;
     if (el && el.id === 'g-day' && G) { readForm(G, '#gform'); drawIncome(); return; }
-    if (el && el.id === 'f-day') { F.day = el.value; var c = $('#calc'); var txt = planCalc(); if (c && txt) c.innerHTML = txt; else if (txt) drawFormKeep(); }
+    if (el && el.id === 'f-start' && F) { F.start = el.value; F.startTouched = true; if (!F.hasPays && (!F.editId || F.start !== F.start0)) F.autoPaid = true; }
+    if (el && el.id === 'f-day') { F.day = el.value; syncPaid(); var c = $('#calc'); var txt = planCalc(); if (c && txt) c.innerHTML = txt; else if (txt) drawFormKeep(); }
   });
   function drawFormKeep() { readInputs(); drawForm(); }
   document.addEventListener('focusout', function (ev) {
