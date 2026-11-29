@@ -36,12 +36,14 @@
     st.tx = Array.isArray(st.tx) ? st.tx : [];
     st.incomes = Array.isArray(st.incomes) ? st.incomes : [];
     st.plans = Array.isArray(st.plans) ? st.plans : [];
+    st.recurring = Array.isArray(st.recurring) ? st.recurring : [];
     st.settings = Object.assign({}, DEFAULTS, st.settings || {});
     st.meta = st.meta || {};
     st.debts = fixText(st.debts);
     st.tx = fixText(st.tx);
     st.incomes = fixText(st.incomes);
     st.plans = fixText(st.plans);
+    st.recurring = fixText(st.recurring);
     if (raw && oldVersion < (st.version || 2)) { st.meta.migratedFrom = oldVersion; migratedNow = true; }
     return st;
   }
@@ -92,15 +94,24 @@
     setMeta: function (k, v) { state.meta[k] = v; return save(); },
     /* Para defteri: { tx, incomes, plans } (kopya döner; değiştirmek için setBook) */
     book: function () { return { tx: state.tx, incomes: state.incomes, plans: state.plans }; },
+    /* Düzenli borç şablonları (debtsArr verilirse borç listesi de aynı kayıtta güncellenir) */
+    recurring: function () { return state.recurring; },
+    setRecurring: function (arr, debtsArr) {
+      state.recurring = arr || [];
+      if (debtsArr) state.debts = debtsArr;
+      return save();
+    },
     setBook: function (b) {
       state.tx = b.tx || []; state.incomes = b.incomes || []; state.plans = b.plans || [];
       return save();
     },
-    replaceAll: function (debts, settings, meta, book) {
+    /* recurring verilmezse (eski yedek, örnek veri) şimdiki düzenli borçlar olduğu gibi kalır */
+    replaceAll: function (debts, settings, meta, book, recurring) {
       state.debts = debts || [];
       if (settings) state.settings = Object.assign({}, DEFAULTS, settings);
       state.meta = Object.assign({}, state.meta, meta || {});
       if (book) { state.tx = book.tx || []; state.incomes = book.incomes || []; state.plans = book.plans || []; }
+      if (recurring) state.recurring = recurring;
       return save();
     },
     wipe: function () {
@@ -109,8 +120,8 @@
     },
     exportData: function () {
       return {
-        app: 'borc-takip', version: (root.Logic && root.Logic.DATA_VERSION) || 4, exportedAt: new Date().toISOString(),
-        debts: state.debts, tx: state.tx, incomes: state.incomes, plans: state.plans, settings: state.settings
+        app: 'borc-takip', version: (root.Logic && root.Logic.DATA_VERSION) || 6, exportedAt: new Date().toISOString(),
+        debts: state.debts, tx: state.tx, incomes: state.incomes, plans: state.plans, recurring: state.recurring, settings: state.settings
       };
     }
   };

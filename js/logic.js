@@ -154,7 +154,9 @@
     if (o.plan === 'tek') o.dueDate = o.nextDue;
     if (o.cur !== 'USD') delete o.cur;   // TL borçta alan hiç yazılmaz (eski kayıtlarla birebir aynı kalır)
     if (o.done == null) o.done = false;
-    if (o.balance <= EPS || (o.plan === 'taksit' && o.count > 0 && o.paidCount >= o.count)) o.done = true;
+    if (o.amtPending && o.balance > EPS) delete o.amtPending;   // tutar girildi: artık normal borç
+    if (o.amtPending) { o.amtPending = true; o.done = false; }   // düzenli borç, tutarı bekleniyor
+    else if (o.balance <= EPS || (o.plan === 'taksit' && o.count > 0 && o.paidCount >= o.count)) o.done = true;
     if (!isDate(o.start)) { var st0 = inferStart(o); if (st0) o.start = st0; else delete o.start; }
     return o;
   }
@@ -418,7 +420,7 @@
   function isDebtFree(debts) {
     var anyDone = false;
     for (var i = 0; i < debts.length; i++) {
-      if (!debts[i].done && debts[i].balance > EPS) return false;
+      if (!debts[i].done && (debts[i].balance > EPS || debts[i].amtPending)) return false;
       if (debts[i].done) anyDone = true;
     }
     return anyDone;
@@ -432,7 +434,7 @@
        kasa = elle düzeltmeler + gelen gelirler − harcamalar − kasadan ödenen borçlar
      Bu yüzden silme, düzenleme ve geri almada kasa kendiliğinden doğru kalır.
      ===================================================================== */
-  var DATA_VERSION = 5;   // 3: borçta isteğe bağlı para birimi (cur: 'USD') · 4: gelir, harcama ve planda da; eski kayıtlar değişmeden TL kalır · 5: borçta başlangıç tarihi (start)
+  var DATA_VERSION = 6;   // 6: düzenli borç şablonları (recurring) · 3: borçta isteğe bağlı para birimi (cur: 'USD') · 4: gelir, harcama ve planda da; eski kayıtlar değişmeden TL kalır · 5: borçta başlangıç tarihi (start)
   var MAX_K = 10000000000; // 100.000.000,00 ₺
   var CATS = [
     { id: 'market', label: 'Market' }, { id: 'yemek', label: 'Yemek' }, { id: 'ulasim', label: 'Ulaşım' },
@@ -721,7 +723,7 @@
      serbest = kasa + (sonraki maaşa kadar gelecek gelirler) − (o güne kadar ödenecek borçlar) − (planlı harcamalar)
      günlük  = serbest ÷ sonraki maaşa kalan gün (bugün dahil), kuruşu aşağı yuvarlanır (fazla harcatmaz) */
   function withOrig(o, src) { if (curOf(src) === 'USD') { o.cur = 'USD'; o.orig = src.amount; } return o; }
-  function budget(book, debts, today, rate) {
+  function budget(book, debts, today, rate, recurring) {
     book = book || emptyBook();
     var pe = periodEnd(book.incomes, today, rate), end = pe.end, last = addDays(end, -1);
     var cash = cashK(book, debts, rate);
@@ -734,6 +736,10 @@
     (debts || []).forEach(function (d) {
       if (d.done) return;
       schedule(d, last).forEach(function (e) { debtItems.push({ id: d.id, name: d.name, date: e.date, amount: toK(convert(e.amount, curOf(d), 'TRY', rate)), late: e.date < today, cur: curOf(d) }); });
+    });
+    // Düzenli borçların henüz listeye düşmemiş ayları da (sonraki maaşa kadar olanlar) hesaba katılır
+    (recurring || []).forEach(function (tpl) {
+      recurProjection(tpl, end).forEach(function (dt) { debtItems.push({ id: tpl.id, name: tpl.name, date: dt, amount: toK(convert(tpl.amount, curOf(tpl), 'TRY', rate)), late: false, cur: curOf(tpl), recur: true }); });
     });
     (book.plans || []).forEach(function (p) {
       if (!p.date || p.date < end) planItems.push({ id: p.id, name: p.note || catLabel(p.cat), date: p.date || null, amount: kToTL(p.amount, curOf(p), rate), cur: curOf(p), orig: p.amount });
@@ -799,6 +805,115 @@
     return out;
   }
 
+  /* =====================================================================
+     DÜZENLİ BORÇ (1.8.0): her ay tekrarlayan fatura / kira / abonelik şablonu
+     Şablon: { id, name, type, amount (kendi biriminde, ondalıklı) | varies: true (ay ay değişir),
+               cur?: 'USD', day (1–31; kısa ayda ayın son günü), start, next (sıradaki üretilecek ödeme günü),
+               last ('YYYY-AA', en son üretilen ay), paused, createdAt, note }
+     Her ayın borcu, o ayın 1'inde ya da ödeme gününden 7 gün önce (hangisi erkense) normal bir "tek seferde"
+     borç olarak listeye düşer. Borç kimliği şablon + aydan türetilir ('r-<şablon>-<YYYY-AA>'), ayrıca şablon
+     son üretilen ayı tutar; böylece aynı ay için ikinci kayıt hiçbir koşulda oluşmaz (silinen de geri gelmez).
+     Uygulama uzun süre açılmazsa kaçan aylar açılışta üretilir (kasaya hareket yazılmaz), en çok 12 ay geriye. */
+  var RECUR_LEAD = 7, RECUR_MAX_BACK = 12;
+  function recurGenDate(due) {
+    var p = parse(due), first = make(p.y, p.m, 1), lead = addDays(due, -RECUR_LEAD);
+    return lead < first ? lead : first;
+  }
+  function recurDebtId(tplId, due) { return 'r-' + tplId + '-' + monthKey(due); }
+  function validRecur(x) {
+    return !!x && typeof x === 'object' && !!x.id && !!x.name && x.day >= 1 && x.day <= 31 && Math.floor(x.day) === x.day &&
+      isDate(x.start) && isDate(x.next) && okCur(x.cur) && (x.last == null || /^\d{4}-\d{2}$/.test(x.last)) &&
+      (x.varies === true || (typeof x.amount === 'number' && isFinite(x.amount) && x.amount > 0));
+  }
+  /* Şablonun sıradaki ödeme günü: başlangıç ya da bugünden (hangisi sonraysa) itibaren ilk gün; üretilmiş aylar atlanır.
+     Başlangıç geçmişteyse bu ayın günü geçmiş ödemesi üretilmez (zaten ödendi sayılır). */
+  function recurNext(tpl, today) {
+    var base = isDate(tpl.start) && tpl.start > today ? tpl.start : today;
+    var d = firstDueFrom(base, tpl.day), n = 0;
+    while (tpl.last && monthKey(d) <= tpl.last && n++ < 600) d = addMonths(d, 1, tpl.day);
+    return d;
+  }
+  /* Formdan gelen bilgiyle yeni ya da düzenlenmiş şablon. Gün, başlangıç ya da durum değişince sıradaki tarih yeniden kurulur. */
+  function makeRecur(o, today, old) {
+    var x = { id: o.id, name: String(o.name || '').trim().slice(0, 60), type: o.type || 'fatura',
+      day: Math.min(31, Math.max(1, parseInt(o.day, 10) || 1)), start: isDate(o.start) ? o.start : today, paused: !!o.paused };
+    if (o.varies) x.varies = true; else x.amount = round2(+o.amount || 0);
+    if (o.cur === 'USD') x.cur = 'USD';
+    if (o.note) x.note = String(o.note).trim().slice(0, 200);
+    x.createdAt = (old && old.createdAt) || o.createdAt || null;
+    if (!x.createdAt) delete x.createdAt;
+    if (old && old.last) x.last = old.last;
+    var keep = old && isDate(old.next) && old.day === x.day && old.start === x.start && !old.paused && !x.paused;
+    x.next = keep ? old.next : recurNext(x, today);
+    return x;
+  }
+  /* Durdur / devam et. Devam edince durduğu sürede kaçan aylar üretilmez; sıradaki gün bugünden kurulur. */
+  function setRecurPaused(tpl, paused, today) {
+    var x = clone(tpl);
+    x.paused = !!paused;
+    if (!x.paused) x.next = recurNext(x, today);
+    return x;
+  }
+  /* Bir ayın borç kaydı (normal "tek seferde" borç) */
+  function recurDebt(tpl, due, at) {
+    var gen = recurGenDate(due), st = gen < tpl.start ? tpl.start : gen;
+    if (st > due) st = due;
+    var amt = tpl.varies ? 0 : round2(tpl.amount);
+    var d = { id: recurDebtId(tpl.id, due), name: tpl.name, type: tpl.type || 'fatura', plan: 'tek', total: amt, balance: amt,
+      amount: 0, count: 0, paidCount: 0, periodPaid: 0, rate: null, nextDue: due, dueDate: due, start: st, payments: [], done: false,
+      recurId: tpl.id, recurMonth: monthKey(due) };
+    if (at) d.createdAt = at;
+    if (tpl.cur === 'USD') d.cur = 'USD';
+    if (tpl.varies) d.amtPending = true;
+    if (tpl.note) d.note = tpl.note;
+    return d;
+  }
+  /* Zamanı gelmiş ayların borçlarını üretir. Saf: yeni dizi döner; hiçbir şey değişmediyse changed = false.
+     { recurring, debts, made: [borç id], skipped: (12 aydan eski, üretilmeden geçilen ay sayısı), changed } */
+  function runRecurring(recurring, debts, today, at) {
+    var tpls = clone(recurring || []), list = (debts || []).slice(), made = [], skipped = 0, changed = false;
+    var ids = {};
+    list.forEach(function (d) { if (d && d.id) ids[d.id] = true; if (d && d.recurId && d.recurMonth) ids['m:' + d.recurId + ':' + d.recurMonth] = true; });
+    var oldest = addMonths(make(parse(today).y, parse(today).m, 1), -RECUR_MAX_BACK, 1);   // bu tarihten önceki aylar üretilmez
+    tpls.forEach(function (tpl) {
+      if (!validRecur(tpl) || tpl.paused) return;
+      var guard = 0;
+      while (recurGenDate(tpl.next) <= today && guard++ < 600) {
+        var due = tpl.next, mk = monthKey(due), id = recurDebtId(tpl.id, due);
+        if (!(tpl.last && mk <= tpl.last)) {
+          if (due < oldest) skipped++;
+          else if (!ids[id] && !ids['m:' + tpl.id + ':' + mk]) {
+            var d = normalize(recurDebt(tpl, due, at), today);
+            list.push(d); ids[id] = true; ids['m:' + tpl.id + ':' + mk] = true; made.push(id);
+          }
+          tpl.last = mk;
+        }
+        tpl.next = addMonths(due, 1, tpl.day);
+        changed = true;
+      }
+    });
+    return { recurring: tpls, debts: list, made: made, skipped: skipped, changed: changed };
+  }
+  /* Değişken tutarlı faturanın tutarı geldi: borç normal borca döner */
+  function setPendingAmount(debt, amount) {
+    var d = clone(debt), a = round2(+amount || 0);
+    if (!d.amtPending || !(a > 0)) return d;
+    d.total = a; d.balance = a; delete d.amtPending;
+    return d;
+  }
+  /* Bir şablonun önümüzdeki ödemeleri (henüz listeye düşmemiş aylar; "harcayabileceğin para" hesabı için) */
+  function recurProjection(tpl, before) {
+    var out = [];
+    if (!validRecur(tpl) || tpl.paused || tpl.varies) return out;
+    var d = tpl.next, n = 0;
+    while (d < before && n++ < 24) { out.push(d); d = addMonths(d, 1, tpl.day); }
+    return out;
+  }
+  function recurDebtsOf(debts, tplId) {
+    return (debts || []).filter(function (d) { return d && d.recurId === tplId; })
+      .sort(function (a, b) { return a.nextDue < b.nextDue ? 1 : a.nextDue > b.nextDue ? -1 : 0; });
+  }
+
   /* ---------- Veri göçü: eski sürüm (yalnız borçlar) → yeni yapı ---------- */
   function migrate(raw) {
     var st = raw && typeof raw === 'object' && !Array.isArray(raw) ? clone(raw) : {};
@@ -808,6 +923,8 @@
     st.tx = Array.isArray(st.tx) ? st.tx.filter(validTx) : [];
     st.incomes = Array.isArray(st.incomes) ? st.incomes.filter(validIncome) : [];
     st.plans = Array.isArray(st.plans) ? st.plans.filter(validPlan) : [];
+    // 6: düzenli borç şablonları (yoksa boş liste; eski veride hiçbir şey değişmez)
+    st.recurring = Array.isArray(st.recurring) ? st.recurring.filter(validRecur) : [];
     // 5: her borca başlangıç tarihi (yoksa kayıt gününden / mevcut takvimden çıkarılır; başka alana dokunulmaz)
     st.debts = st.debts.map(function (d) {
       if (!d || typeof d !== 'object' || isDate(d.start)) return d;
@@ -829,7 +946,7 @@
       if (!d || !d.id || !d.name || ['taksit', 'aylik', 'tek'].indexOf(d.plan) < 0 || !isDate(d.nextDue)) return 'Yedek dosyası bozuk görünüyor.';
       if (d.cur != null && d.cur !== 'USD' && d.cur !== 'TRY') return 'Yedek dosyası bozuk görünüyor.';
     }
-    var parts = [['tx', validTx], ['incomes', validIncome], ['plans', validPlan]];
+    var parts = [['tx', validTx], ['incomes', validIncome], ['plans', validPlan], ['recurring', validRecur]];
     for (var j = 0; j < parts.length; j++) {
       var arr = obj[parts[j][0]];
       if (arr == null) continue;
@@ -875,7 +992,11 @@
     nextIncomeDate: nextIncomeDate, healIncomes: healIncomes,
     // para birimi
     CURS: CURS, curCode: curCode, curSym: curSym, curOf: curOf, validRate: validRate, convert: convert, payK: payK, debtIn: debtIn, readRate: readRate,
-    kToTL: kToTL, usdTx: usdTx
+    kToTL: kToTL, usdTx: usdTx,
+    // düzenli borç
+    RECUR_LEAD: RECUR_LEAD, RECUR_MAX_BACK: RECUR_MAX_BACK, recurGenDate: recurGenDate, recurDebtId: recurDebtId, validRecur: validRecur, recurNext: recurNext,
+    makeRecur: makeRecur, setRecurPaused: setRecurPaused, recurDebt: recurDebt, runRecurring: runRecurring, setPendingAmount: setPendingAmount,
+    recurProjection: recurProjection, recurDebtsOf: recurDebtsOf
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;

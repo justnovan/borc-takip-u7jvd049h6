@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var L = window.Logic, S = window.Store, Y = window.Yedek;
-  var VERSION = '1.7.0';
+  var VERSION = '1.8.0';
 
   /* ---------- Yardımcılar ---------- */
   function $(sel, el) { return (el || document).querySelector(sel); }
@@ -205,6 +205,7 @@
   function typeOf(d) { return TYPES[d.type] ? d.type : 'fatura'; }
   function avatar(d, danger) { return '<div class="avatar' + (danger ? ' danger' : '') + '">' + I[typeOf(d)] + '</div>'; }
   function planText(d) {
+    if (d.recurId && d.recurMonth) return 'Düzenli · ' + L.AYLAR[+d.recurMonth.slice(5, 7) - 1];
     if (d.plan === 'taksit') return 'Taksit ' + Math.min(d.paidCount + 1, d.count) + '/' + d.count;
     if (d.plan === 'aylik') return 'Her ayın ' + d.day + "'" + suffix(d.day);
     return TYPES[typeOf(d)].label;
@@ -229,6 +230,7 @@
   function render(anim) {
     var v = $('#view');
     var t = today();
+    if (recurDay !== t) { recurDay = t; runRecur(); }
     var html = ui.tab === 'yaklasan' ? viewUpcoming(t) : ui.tab === 'borclar' ? viewDebts(t) : ui.tab === 'ayarlar' ? viewSettings() : ui.tab === 'para' ? viewPara(t) : viewHome(t);
     v.innerHTML = html;
     v.className = 'view' + (anim ? ' enter' : '');
@@ -250,7 +252,7 @@
     if (!all.length && !hasM) return head + emptyHome();
     var s = L.summary(all, t);
     var list = L.onerilenSira(all, t, rate());
-    var bud = L.budget(bk, debts(), t, rate());
+    var bud = L.budget(bk, debts(), t, rate(), S.recurring());
     var out = head;
 
     if (s.overdue) out += banner('danger', I.warn, '<b>' + s.overdue + ' ödemen gecikti.</b> Hemen öde.', 'Göster', 'show-overdue');
@@ -316,7 +318,10 @@
       '<div class="row1"><span class="kicker">ŞİMDİ NE ÖDEMELİYİM?</span><span class="chip' + (st.overdue ? ' danger' : '') + '">' + esc(st.label) + '</span></div>' +
       '<button class="name" data-action="detail" data-id="' + d.id + '">' + esc(d.name) + '</button>' +
       '<div class="sub">' + esc(planText(d)) + ' · ' + esc(L.fmtDayMonth(d.nextDue)) + '</div>' +
-      '<div class="money">' + money(st.due) + '</div>' + origNote(d, 'due') +
+      (d.amtPending
+        ? '<div class="money pending" data-test="tutar-bekleniyor">Tutar bekleniyor</div>' +
+          '<div class="actions"><button class="btn-pay" data-action="recur-amount" data-id="' + d.id + '">' + I.edit + 'Tutarı gir</button></div></section>'
+        : '<div class="money">' + money(st.due) + '</div>' + origNote(d, 'due') +
       (p > 0 || d.plan !== 'tek'
         ? '<div class="bar light thin"><i style="width:' + Math.round(p * 100) + '%"></i></div>' +
           '<div class="meta"><span>Kalan borç ' + esc(fmtV(d.balance)) + '</span><span>' + pct(p) + ' ödendi</span></div>'
@@ -324,7 +329,7 @@
       '<div class="actions">' +
       '<button class="btn-pay" data-action="pay" data-id="' + d.id + '">' + I.check + 'Ödendi</button>' +
       '<button class="btn-ghost-light" data-action="partial" data-id="' + d.id + '">Başka tutar</button>' +
-      '</div></section>';
+      '</div></section>');
   }
 
   function whenCls(st) { return st.overdue ? 'danger' : st.days <= 1 ? 'soon' : ''; }
@@ -333,7 +338,7 @@
     return '<button class="row" data-action="detail" data-id="' + d.id + '">' + avatar(d, st.overdue) +
       '<div class="mid"><div class="t">' + esc(d.name) + '</div><div class="s">' + esc(planText(d)) + ' · ' + esc(L.fmtDayMonth(d.nextDue)) + '</div>' +
       '<div class="bar thin"><i style="width:' + Math.round(L.progressOf(d) * 100) + '%"></i></div></div>' +
-      '<div class="end"><div class="amt">' + esc(fmtV(st.due)) + '</div>' + (d.converted ? '<div class="orig-s">' + esc(L.fmtMoney(d.orig.due, false, d.origCur)) + '</div>' : '') + '<div class="when ' + whenCls(st) + '">' + esc(st.label) + '</div></div></button>';
+      '<div class="end"><div class="amt' + (d.amtPending ? ' pend' : '') + '">' + (d.amtPending ? 'Tutar bekleniyor' : esc(fmtV(st.due))) + '</div>' + (d.converted ? '<div class="orig-s">' + esc(L.fmtMoney(d.orig.due, false, d.origCur)) + '</div>' : '') + '<div class="when ' + whenCls(st) + '">' + esc(st.label) + '</div></div></button>';
   }
 
   function emptyArt() {
@@ -573,6 +578,10 @@
     out += '<div class="section-title"><h2>Yapacağım harcamalar</h2><button class="link-btn" data-action="add-plan">+ Planla</button></div>';
     out += plans.length ? '<section class="card list" data-test="planlar">' + plans.map(function (p) { return planRow(p, t); }).join('') + '</section>'
       : emptyCard('Plan yok', 'Yakında yapacağın bir harcama varsa not al; harcayabileceğin paradan şimdiden ayıralım.', '<button class="btn soft" data-action="add-plan">Harcama planla</button>');
+    var rr = S.recurring();
+    out += '<div class="section-title"><h2>Düzenli borçlar</h2><button class="link-btn" data-action="recur-add">+ Ekle</button></div>';
+    out += rr.length ? '<section class="card list" data-test="beklenen-duzenli">' + rr.map(function (x) { return recurRow(x, t); }).join('') + '</section>'
+      : emptyCard('Düzenli borç yok', 'Her ay ödediğin fatura, kira ya da abonelik varsa ekle; her ay kendiliğinden borç olarak düşsün.', '<button class="btn soft" data-action="recur-add">Düzenli borç ekle</button>');
     out += '<p class="set-desc">Bunlar "Harcayabileceğin para" hesabına katılır. Sonraki maaştan sonraki tarihler o güne kadar katılmaz.</p>';
     return out;
   }
@@ -587,6 +596,7 @@
       pick('add-expense', I.minus, 'cat-yemek', 'Harcama', 'Para harcadım ya da harcayacağım', 'ekle-harcama') +
       pick('add-income', I.gelir, 'cat-gelir', 'Gelir', 'Maaş, ek gelir, gelecek para', 'ekle-gelir') +
       pick('add', I.kart, '', 'Borç', 'Kart, kredi, kişiye borç, fatura', 'ekle-borc') +
+      pick('recur-add', I.cal, '', 'Düzenli borç', 'Her ay gelen fatura, kira, abonelik', 'ekle-duzenli') +
       pick('cash-edit', I.wallet, 'cat-kasa', 'Kasamı düzelt', 'Şu an elimdeki parayı gir', 'ekle-kasa') +
       '</section><div style="height:calc(var(--sab) + 6px)"></div></div>');
   }
@@ -977,12 +987,12 @@
       out += '<div class="month-head' + (late ? ' danger' : '') + '"><h2>' + esc(g.title) + '</h2><span class="tot num">' + esc(fmtV(g.total)) + '</span></div>';
       out += '<section class="card list">' + g.items.map(function (e) {
         var p = L.parse(e.date), d = e.debt, days = L.daysBetween(t, e.date);
-        var sub = e.no && d.plan === 'taksit' ? 'Taksit ' + e.no + '/' + d.count : e.no ? 'Aylık ödeme' : 'Tamamı';
+        var sub = e.no && d.plan === 'taksit' ? 'Taksit ' + e.no + '/' + d.count : e.no ? 'Aylık ödeme' : d.recurId ? planText(d) : 'Tamamı';
         var stc = days < 0 ? 'danger' : days <= 1 ? 'soon' : '';
         return '<button class="row" data-action="detail" data-id="' + d.id + '">' +
           '<div class="datebox' + (late ? ' danger' : '') + '"><b>' + p.d + '</b><span>' + L.AYLAR_KISA[p.m - 1] + '</span></div>' +
           '<div class="mid"><div class="t">' + esc(d.name) + '</div><div class="s">' + esc(sub) + '</div></div>' +
-          '<div class="end"><div class="amt">' + esc(fmtV(e.amount)) + '</div>' + (d.converted ? '<div class="orig-s">' + esc(L.fmtMoney(L.convert(e.amount, d.cur, d.origCur, rate()), false, d.origCur)) + '</div>' : '') + '<div class="when ' + stc + '">' + esc(L.relLabel(days)) + '</div></div></button>';
+          '<div class="end"><div class="amt' + (d.amtPending ? ' pend' : '') + '">' + (d.amtPending ? 'Tutar bekleniyor' : esc(fmtV(e.amount))) + '</div>' + (d.converted ? '<div class="orig-s">' + esc(L.fmtMoney(L.convert(e.amount, d.cur, d.origCur, rate()), false, d.origCur)) + '</div>' : '') + '<div class="when ' + stc + '">' + esc(L.relLabel(days)) + '</div></div></button>';
       }).join('') + '</section>';
     });
     return out;
@@ -995,18 +1005,210 @@
     var done = all.filter(function (d) { return d.done; }).sort(function (a, b) { return (b.doneAt || '') < (a.doneAt || '') ? -1 : 1; });
     var out = '<header class="topbar"><div><div class="eyebrow">' + all.length + ' kayıt</div><h1>Borçlar</h1></div>' + (all.length ? curToggle() : '') + '</header>';
     if (!all.length) {
-      return out + '<section class="card empty small">' + emptyArt() + '<h2>Henüz borç yok</h2><p>Ortadaki + düğmesiyle ilk borcunu ekle.</p><button class="btn primary" data-action="add">Borç ekle</button></section>';
+      return out + '<section class="card empty small">' + emptyArt() + '<h2>Henüz borç yok</h2><p>Ortadaki + düğmesiyle ilk borcunu ekle.</p><button class="btn primary" data-action="add">Borç ekle</button></section>' + recurSection(t);
     }
     out += '<div class="seg wide" role="tablist">' +
       '<button data-action="filter" data-f="aktif" class="' + (ui.filter === 'aktif' ? 'on' : '') + '">Aktif (' + act.length + ')</button>' +
       '<button data-action="filter" data-f="biten" class="' + (ui.filter === 'biten' ? 'on' : '') + '">Biten (' + done.length + ')</button></div>';
     var list = ui.filter === 'aktif' ? act : done;
     if (ui.filter === 'aktif' && act.length) out += '<div class="sira-not" data-test="onerilen">' + I.flag + '<span><b>Önerilen sıralama.</b> ' + SIRA_NOT + '</span></div>';
+    var rs = ui.filter === 'aktif' ? recurSection(t) : '';
     if (!list.length) {
       return out + '<section class="card empty small"><h2>' + (ui.filter === 'aktif' ? 'Aktif borç yok' : 'Henüz biten borç yok') + '</h2><p>' +
-        (ui.filter === 'aktif' ? 'Bütün borçlarını kapattın. Harika!' : 'Bir borcu tamamen ödediğinde burada görünür.') + '</p></section>';
+        (ui.filter === 'aktif' ? 'Bütün borçlarını kapattın. Harika!' : 'Bir borcu tamamen ödediğinde burada görünür.') + '</p></section>' + rs;
     }
-    return out + list.map(function (d) { return debtCard(d, t); }).join('');
+    return out + list.map(function (d) { return debtCard(d, t); }).join('') + rs;
+  }
+
+  /* ---------- Düzenli borç (her ay gelen fatura, kira, abonelik) ---------- */
+  function recurSection(t) {
+    var r = S.recurring();
+    if (!r.length) {
+      return '<button class="recur-cta" data-action="recur-add" data-test="duzenli-ekle-cta">' + I.cal + '<span><b>Her ay ödediğin bir fatura mı var?</b><small>Düzenli borç ekle, her ay kendiliğinden listene düşsün.</small></span>' + I.chev + '</button>';
+    }
+    return '<div class="section-title"><h2>Düzenli borçların</h2><button class="link-btn" data-action="recur-add" data-test="duzenli-ekle">+ Ekle</button></div>' +
+      '<section class="card list" data-test="duzenli-liste">' + r.map(function (x) { return recurRow(x, t); }).join('') + '</section>' +
+      '<p class="set-desc">Her ayın borcu ödeme gününden bir hafta önce, en geç o ayın 1\'inde listene kendiliğinden eklenir.</p>';
+  }
+  function recurAmountText(x) { return x.varies ? 'Tutar ay ay değişir' : L.fmtMoney(x.amount, false, L.curOf(x)); }
+  function recurRow(x, t) {
+    var sub = dayLabel(x.day) + ' · ' + (x.varies ? 'tutar değişken' : recurAmountText(x));
+    var end = x.paused ? '<span class="rstate off">Durduruldu</span>' : '<div class="when">Sıradaki ' + esc(L.fmtDayMonth(x.next)) + '</div>';
+    return '<button class="row" data-action="recur-open" data-id="' + esc(x.id) + '" data-test="duzenli-satir">' + avatar(x) +
+      '<div class="mid"><div class="t">' + esc(x.name) + '</div><div class="s">' + esc(sub) + '</div></div><div class="end">' + end + '</div></button>';
+  }
+  function recurStatus(d, t) {
+    if (d.done) return { txt: 'Ödendi', cls: 'ok' };
+    if (d.amtPending) return { txt: 'Tutar bekleniyor', cls: 'soon' };
+    var st = L.status(d, t);
+    return { txt: st.overdue ? st.label : 'Ödenecek · ' + st.label, cls: whenCls(st) };
+  }
+  function openRecurDetail(id) {
+    var x = findIn(S.recurring(), id);
+    if (!x) return;
+    var t = today(), made = L.recurDebtsOf(debts(), id);
+    var gen = L.recurGenDate(x.next), genTxt = gen <= t ? 'Listene bugün eklenir' : 'Listene eklenme günü: ' + L.fmtDayMonth(gen);
+    var rows = [['Tutar', esc(recurAmountText(x))], ['Ödeme günü', esc(dayLabel(x.day)) + (x.day >= 29 ? '<small class="kv-sub">Kısa aylarda ayın son günü</small>' : '')],
+      ['Başlangıç', esc(L.fmtFull(x.start))],
+      ['Durum', x.paused ? '<span class="danger-text">Durduruldu</span>' : 'Açık'],
+      x.paused ? null : ['Sıradaki borç', esc(L.fmtFull(x.next)) + '<small class="kv-sub">' + esc(genTxt) + '</small>']].filter(Boolean);
+    var hist = made.length ? '<div class="group-title" style="margin-left:4px">Bu faturadan eklenen borçlar</div><section class="card list" data-test="duzenli-gecmis">' + made.slice(0, 24).map(function (d) {
+      var s = recurStatus(d, t), p = L.parse(d.nextDue);
+      return '<button class="row" data-action="detail" data-id="' + esc(d.id) + '"><div class="datebox"><b>' + p.d + '</b><span>' + L.AYLAR_KISA[p.m - 1] + '</span></div>' +
+        '<div class="mid"><div class="t">' + esc(L.AYLAR[p.m - 1] + ' ' + p.y) + '</div><div class="s">' + (d.amtPending ? 'Tutar girilmedi' : esc(L.fmtMoney(d.total, false, L.curOf(d)))) + '</div></div>' +
+        '<div class="end"><div class="when ' + s.cls + '">' + esc(s.txt) + '</div></div></button>';
+    }).join('') + '</section>' : '<p class="set-desc">Henüz bu faturadan borç eklenmedi.</p>';
+    openSheet('<div class="grab"></div><div class="sheet-head"><h3>' + esc(x.name) + '</h3><button class="icon-btn" data-action="close" aria-label="Kapat">' + I.close + '</button></div>' +
+      '<div class="sheet-body" data-test="duzenli-detay"><div class="rtag-line"><span class="rtag">Düzenli borç</span></div>' +
+      '<section class="card kv">' + rows.map(function (r) { return '<div class="r"><span>' + r[0] + '</span><b>' + r[1] + '</b></div>'; }).join('') + '</section>' +
+      hist +
+      '<div class="btn-row" style="margin-top:12px">' + (x.paused
+        ? '<button class="btn primary" data-action="recur-resume" data-id="' + esc(x.id) + '" data-test="duzenli-devam">' + I.check + 'Devam et</button>'
+        : '<button class="btn soft" data-action="recur-pause" data-id="' + esc(x.id) + '" data-test="duzenli-durdur">Durdur</button>') +
+      '<button class="btn plain" data-action="recur-edit" data-id="' + esc(x.id) + '" data-test="duzenli-duzenle">' + I.edit + 'Düzenle</button></div>' +
+      '<button class="btn danger" data-action="recur-delete" data-id="' + esc(x.id) + '" style="margin-top:10px" data-test="duzenli-sil">' + I.trash + 'Sil</button>' +
+      '<div style="height:calc(var(--sab) + 6px)"></div></div>');
+  }
+  /* Zamanı gelen ayların borçlarını ekler. Eklenen borç sayısını döner. */
+  var recurDay = null;
+  function runRecur(silent) {
+    var r = L.runRecurring(S.recurring(), debts(), today(), new Date().toISOString());
+    if (!r.changed) return 0;
+    S.setRecurring(r.recurring, r.debts);
+    if (r.made.length && !silent) {
+      var names = r.made.map(function (id) { var d = S.find(id); return d ? d.name : ''; });
+      setTimeout(function () {
+        toast(r.made.length === 1 ? '<b>' + esc(names[0]) + '</b> bu ay için listene eklendi.' : '<b>' + r.made.length + ' düzenli borç</b> listene eklendi.');
+      }, 50);
+    }
+    return r.made.length;
+  }
+  function recurSetPaused(id, paused) {
+    var arr = S.recurring().slice(), i = -1;
+    arr.forEach(function (x, k) { if (x.id === id) i = k; });
+    if (i < 0) return;
+    var before = arr[i];
+    arr[i] = L.setRecurPaused(before, paused, today());
+    S.setRecurring(arr);
+    if (!paused) runRecur(true);
+    recurDay = today();
+    closeSheet(true); render(); openRecurDetail(id);
+    toast(paused ? '<b>' + esc(before.name) + '</b> durduruldu. Yeni borç eklenmez; eski kayıtlar duruyor.' : '<b>' + esc(before.name) + '</b> yeniden açık. Sıradaki: ' + esc(L.fmtDayMonth(arr[i].next)));
+  }
+  function recurDelete(id) {
+    var x = findIn(S.recurring(), id);
+    if (!x) return;
+    var n = L.recurDebtsOf(debts(), id).length;
+    dialog({
+      title: 'Düzenli borç silinsin mi?', test: 'duzenli-sil-onay',
+      text: '<b>' + esc(x.name) + '</b> için artık her ay borç eklenmez.' + (n ? ' Daha önce eklenen ' + n + ' borç listende kalır.' : ''),
+      ok: 'Sil', danger: true,
+      onOk: function () {
+        var keep = copy(x);
+        S.setRecurring(S.recurring().filter(function (y) { return y.id !== id; }));
+        closeSheet(); render();
+        toast('<b>' + esc(keep.name) + '</b> silindi.', 'Geri al', function () { S.setRecurring(S.recurring().concat([keep])); runRecur(true); recurDay = today(); render(); });
+        return true;
+      }
+    });
+  }
+  function recurAmount(id) {
+    var d = S.find(id);
+    if (!d || !d.amtPending) return;
+    var cur = L.curOf(d), p = L.parse(d.nextDue);
+    dialog({
+      title: 'Bu ayki tutar ne kadar?', test: 'duzenli-tutar',
+      text: esc(d.name) + ' · ' + esc(L.AYLAR[p.m - 1]) + ' · son gün ' + esc(L.fmtDayMonth(d.nextDue)) + (cur === 'USD' ? '<br><small>Dolar olarak yaz.</small>' : ''),
+      input: { ph: 'Örn. 850', cur: cur }, ok: 'Kaydet',
+      onOk: function (val) {
+        var r = L.readMoney(val);
+        if (r.err) return r.err;
+        S.upsert(L.normalize(L.setPendingAmount(d, r.k / 100), today()));
+        closeSheet(true); render();
+        toast('<b>' + esc(d.name) + '</b>: ' + esc(L.fmtMoney(r.k / 100, false, cur)) + ' yazıldı.');
+        return true;
+      }
+    });
+  }
+
+  /* Düzenli borç formu (tek sayfa) */
+  var RF = null;
+  function openRecurForm(existing) {
+    var t = today();
+    RF = existing
+      ? { editId: existing.id, name: existing.name, cur: L.curOf(existing), varies: !!existing.varies, amount: existing.varies ? '' : plainMoney(existing.amount), day: String(existing.day), start: existing.start, errors: {} }
+      : { name: '', cur: 'TRY', varies: false, amount: '', day: '', start: t, errors: {} };
+    var w = openSheet('<div id="rform"></div>', { full: true, noBackdropClose: true });
+    w.querySelector('.sheet').setAttribute('data-test', 'duzenli-form');
+    drawRecurForm();
+  }
+  function rfPreview() {
+    if (!RF || !RF.day || !L.isDate(RF.start)) return '';
+    var t = today(), old = RF.editId ? findIn(S.recurring(), RF.editId) : null;
+    var x = L.makeRecur({ id: 'on', name: 'x', day: +RF.day, start: RF.start, varies: true }, t, old ? { last: old.last, createdAt: old.createdAt } : null);
+    var gen = L.recurGenDate(x.next);
+    var when = gen <= t ? 'Kaydedince hemen listene eklenir.' : 'Listene eklenme günü: ' + L.fmtFull(gen) + '.';
+    return 'İlk borç: <b>' + esc(L.fmtFull(x.next)) + '</b><br>' + esc(when) +
+      (RF.start < t && !old ? '<br><small>Başlangıçtan bugüne geçen aylar eklenmez, ödendi sayılır.</small>' : '') +
+      (old ? '<br><small>Değişiklik bundan sonraki aylara uygulanır; listedeki borçlar olduğu gibi kalır.</small>' : '');
+  }
+  function drawRecurForm() {
+    var el = $('#rform');
+    if (!el || !RF) return;
+    var e = RF.errors, o = '<option value="">Gün seç</option>';
+    for (var i = 1; i <= 31; i++) o += '<option value="' + i + '"' + (+RF.day === i ? ' selected' : '') + '>Her ayın ' + i + "'" + suffix(i) + '</option>';
+    function err(k) { return e[k] ? '<div class="err">' + e[k] + '</div>' : ''; }
+    var body = '<p class="step-sub" style="margin-top:4px">Her ay ödediğin fatura, kira ya da abonelik. Zamanı gelince her ay kendiliğinden borç olarak eklenir.</p>' +
+      '<div class="field"><label for="r-name">Adı</label><input class="input' + (e.name ? ' bad' : '') + '" id="r-name" data-rk="name" maxlength="60" autocomplete="off" placeholder="Örn. Elektrik faturası" value="' + esc(RF.name) + '">' + err('name') + '</div>' +
+      '<div class="field"><label>Para birimi</label><div class="seg wide cur-seg" data-test="duzenli-birim">' +
+      '<button data-r="cur" data-v="TRY" class="' + (RF.cur !== 'USD' ? 'on' : '') + '">₺ TL</button><button data-r="cur" data-v="USD" class="' + (RF.cur === 'USD' ? 'on' : '') + '">$ Dolar</button></div></div>' +
+      '<div class="field"><label>Tutar</label><div class="seg wide" data-test="duzenli-tutar-tur">' +
+      '<button data-r="varies" data-v="0" class="' + (!RF.varies ? 'on' : '') + '">Her ay aynı</button><button data-r="varies" data-v="1" class="' + (RF.varies ? 'on' : '') + '">Ay ay değişir</button></div></div>' +
+      (RF.varies
+        ? '<div class="hint" style="margin:-6px 2px 14px">Fatura gelince tutarını girersin. O zamana kadar listede “Tutar bekleniyor” yazar.</div>'
+        : '<div class="field"><label for="r-amount">Her ay ne kadar?</label><div class="money-in big' + (RF.cur === 'USD' ? ' usd' : '') + '"><input class="input' + (e.amount ? ' bad' : '') + '" id="r-amount" data-rk="amount" data-money="1" inputmode="decimal" autocomplete="off" placeholder="0" value="' + esc(RF.amount) + '"></div>' + err('amount') + '</div>') +
+      '<div class="field"><label for="r-day">Ödeme günü</label><select class="input' + (e.day ? ' bad' : '') + '" id="r-day" data-rk="day">' + o + '</select>' + (e.day ? err('day') : +RF.day >= 29 ? '<div class="hint">Kısa aylarda ayın son günü ödenir (şubatta 28 ya da 29).</div>' : '') + '</div>' +
+      '<div class="field"><label for="r-start">Başlangıç tarihi</label><input class="input' + (e.start ? ' bad' : '') + '" id="r-start" data-rk="start" type="date" value="' + esc(RF.start) + '">' + (e.start ? err('start') : '<div class="hint">Bu tarihten sonraki ilk ödeme gününden itibaren her ay eklenir.</div>') + '</div>';
+    var pv = rfPreview();
+    if (pv) body += '<div class="calc" id="r-calc" data-test="duzenli-onizleme">' + pv + '</div>';
+    el.innerHTML = '<div class="grab"></div><div class="sheet-head"><span style="width:44px"></span><h3 style="text-align:center">' + (RF.editId ? 'Düzenli borcu düzenle' : 'Düzenli borç') + '</h3>' +
+      '<button class="icon-btn" data-r="close" aria-label="Kapat">' + I.close + '</button></div>' +
+      '<div class="sheet-body">' + body + '</div><div class="sheet-foot"><button class="btn primary" data-r="save" data-test="duzenli-kaydet">' + I.check + (RF.editId ? 'Kaydet' : 'Ekle') + '</button></div>';
+    el.style.display = 'flex'; el.style.flexDirection = 'column'; el.style.height = '100%'; el.style.minHeight = '0';
+  }
+  function readRecurForm() { $$('#rform [data-rk]').forEach(function (inp) { RF[inp.getAttribute('data-rk')] = inp.value; }); }
+  function onRecurClick(btn) {
+    var a = btn.getAttribute('data-r');
+    if (!RF) return;
+    if (a === 'close') { closeSheet(); RF = null; return; }
+    readRecurForm();
+    if (a === 'cur') RF.cur = btn.getAttribute('data-v') === 'USD' ? 'USD' : 'TRY';
+    else if (a === 'varies') RF.varies = btn.getAttribute('data-v') === '1';
+    else if (a === 'save') { if (saveRecur()) return; }
+    drawRecurForm();
+    var bad = $('#rform .input.bad'); if (bad) bad.focus();
+  }
+  function saveRecur() {
+    var e = {}, amt = L.parseAmount(RF.amount);
+    if (!String(RF.name).trim()) e.name = 'Bir ad yaz.';
+    if (!RF.varies && !(amt > 0)) e.amount = 'Her ay ödediğin tutarı yaz.';
+    if (!RF.varies && amt > 100000000) e.amount = 'Bu tutar çok büyük.';
+    if (!(+RF.day >= 1 && +RF.day <= 31)) e.day = 'Gün seç.';
+    if (!L.isDate(RF.start) || RF.start < '1950-01-01' || RF.start > '2100-12-31') e.start = 'Bir tarih seç.';
+    RF.errors = e;
+    if (Object.keys(e).length) return false;
+    var t = today(), arr = S.recurring().slice(), old = RF.editId ? findIn(arr, RF.editId) : null;
+    var x = L.makeRecur({ id: old ? old.id : S.uid('f'), name: RF.name, type: 'fatura', amount: amt, varies: RF.varies, cur: RF.cur, day: +RF.day, start: RF.start,
+      paused: old ? old.paused : false, createdAt: old ? old.createdAt : new Date().toISOString(), note: old && old.note }, t, old);
+    if (old) arr = arr.map(function (y) { return y.id === old.id ? x : y; }); else arr.push(x);
+    S.setRecurring(arr);
+    RF = null;
+    closeSheet();
+    var added = runRecur(true);
+    recurDay = today();
+    render();
+    toast(old ? 'Değişiklikler kaydedildi.' : '<b>' + esc(x.name) + '</b> eklendi.' + (added ? ' Bu ayın borcu listende.' : ' İlk borç ' + esc(L.fmtDayMonth(x.next)) + ' için eklenecek.'));
+    return true;
   }
 
   function debtCard(d, t) {
@@ -1017,10 +1219,10 @@
     var foot = d.plan === 'taksit' ? d.paidCount + '/' + d.count + ' taksit ödendi' : pct(p) + ' ödendi';
     var bas = L.startOf(d);
     return '<button class="card debt-card" data-action="detail" data-id="' + d.id + '">' +
-      '<div class="head">' + avatar(d, !d.done && st.overdue) + '<div class="mid"><div class="t">' + esc(d.name) + '</div><div class="s">' + esc(TYPES[typeOf(d)].label) + ' · ' + esc(PLANS[d.plan]) + '</div>' +
+      '<div class="head">' + avatar(d, !d.done && st.overdue) + '<div class="mid"><div class="t">' + esc(d.name) + '</div><div class="s">' + (d.recurId ? '<span class="rtag first" data-test="duzenli-etiket">Düzenli</span> ' + esc(L.AYLAR[+d.recurMonth.slice(5, 7) - 1] + ' ' + d.recurMonth.slice(0, 4)) : esc(TYPES[typeOf(d)].label) + ' · ' + esc(PLANS[d.plan])) + '</div>' +
       (bas ? '<div class="s since" data-test="kart-baslangic">Başlangıç: ' + esc(L.fmtFull(bas)) + '</div>' : '') + '</div>' + right + '</div>' +
-      '<div class="figs"><div><div class="k">Kalan</div><div class="v">' + money(d.balance) + '</div>' + origNote(d) + '</div>' +
-      '<div class="r"><div class="k">Toplam</div><div class="v num">' + esc(fmtV(d.total)) + '</div></div></div>' +
+      '<div class="figs"><div><div class="k">Kalan</div><div class="v">' + (d.amtPending ? '<span class="pend">Tutar bekleniyor</span>' : money(d.balance)) + '</div>' + origNote(d) + '</div>' +
+      '<div class="r"><div class="k">Toplam</div><div class="v num">' + (d.amtPending ? '—' : esc(fmtV(d.total))) + '</div></div></div>' +
       '<div class="bar"><i style="width:' + Math.round(p * 100) + '%"></i></div>' +
       '<div class="foot"><span>' + esc(foot) + '</span><span>' + (d.done ? (d.doneAt ? esc(L.fmtDate(d.doneAt)) : '') : 'Sıradaki: ' + esc(L.fmtDayMonth(d.nextDue))) + '</span></div>' +
       '</button>';
@@ -1110,11 +1312,12 @@
     var rows = [];
     if (!d.done) {
       rows.push(['Sıradaki ödeme', esc(L.fmtDate(d.nextDue)) + ' · <span class="' + (st.overdue ? 'danger-text' : '') + '">' + esc(st.label) + '</span>']);
-      rows.push([d.plan === 'tek' ? 'Ödenecek tutar' : 'Bu dönem ödenecek', esc(fmtV(st.due))]);
+      if (!d.amtPending) rows.push([d.plan === 'tek' ? 'Ödenecek tutar' : 'Bu dönem ödenecek', esc(fmtV(st.due))]);
     }
-    rows.push(['Toplam borç', esc(fmtV(d.total))]);
+    if (!d.amtPending) rows.push(['Toplam borç', esc(fmtV(d.total))]);
     var bas = L.startOf(d);
     if (bas) rows.push(['Başlangıç', '<time data-test="baslangic" datetime="' + esc(bas) + '">' + esc(L.fmtFull(bas)) + '</time>']);
+    if (d.recurId) { var rt = findIn(S.recurring(), d.recurId); rows.push(['Düzenli borç', rt ? '<button class="link-btn kv-link" data-action="recur-open" data-id="' + esc(rt.id) + '" data-test="detay-duzenli">' + esc(L.AYLAR[+d.recurMonth.slice(5, 7) - 1] + ' ' + d.recurMonth.slice(0, 4)) + ' · aç ›</button>' : esc(L.AYLAR[+d.recurMonth.slice(5, 7) - 1] + ' ' + d.recurMonth.slice(0, 4))]); }
     if (d.converted || d.origCur === 'USD') rows.push(['Para birimi', d.origCur === 'USD' ? 'Dolar ($)' : 'TL (₺)']);
     if (d.converted) rows.push(['Asıl tutar', esc(L.fmtMoney(d.orig.balance, false, d.origCur)) + ' kalan · ' + esc(L.fmtMoney(d.orig.total, false, d.origCur)) + ' toplam']);
     if (d.converted) rows.push(['Kur', esc(rateText())]);
@@ -1122,7 +1325,7 @@
     if (d.plan === 'aylik') rows.push(['Aylık ödeme', esc(fmtV(d.amount))]);
     if (d.plan !== 'tek') rows.push(['Ödeme günü', 'Her ayın ' + d.day + "'" + suffix(d.day)]);
     if (d.rate != null) rows.push(['Faiz oranı', '%' + String(d.rate).replace('.', ',')]);
-    if (!d.done) { var pd = L.payoffDate(d); if (pd) rows.push(['Tahmini bitiş', esc(L.fmtMonthYear(pd))]); }
+    if (!d.done && !d.recurId) { var pd = L.payoffDate(d); if (pd) rows.push(['Tahmini bitiş', esc(L.fmtMonthYear(pd))]); }
     if (d.done && d.doneAt) rows.push(['Bittiği gün', esc(L.fmtDate(d.doneAt))]);
 
     var pays = (d.payments || []).slice().reverse();
@@ -1134,10 +1337,13 @@
     var html = '<div class="grab"></div><div class="sheet-head"><h3>' + esc(d.name) + '</h3><button class="icon-btn" data-action="close" aria-label="Kapat">' + I.close + '</button></div>' +
       '<div class="sheet-body" data-test="detay">' +
       '<div class="detail-top">' + avatar(d, !d.done && st.overdue) +
-      '<div class="k">' + (d.done ? 'Bu borç bitti' : 'Kalan borç') + '</div><div class="big">' + money(d.balance) + '</div>' + origNote(d) +
+      (d.recurId ? '<div class="rtag-line"><span class="rtag">Düzenli</span></div>' : '') +
+      '<div class="k">' + (d.done ? 'Bu borç bitti' : d.amtPending ? 'Bu ayın tutarı' : 'Kalan borç') + '</div><div class="big">' + (d.amtPending ? '<span class="pend-big">Bekleniyor</span>' : money(d.balance)) + '</div>' + origNote(d) +
+      (d.amtPending ? '<div class="pct">Fatura gelince tutarını gir; o zaman ödenecek borca döner.</div></div>' :
       '<div class="bar"><i style="width:' + Math.round(p * 100) + '%"></i></div>' +
-      '<div class="pct">' + (d.plan === 'taksit' ? d.count + ' taksitten ' + d.paidCount + "'" + suffix(d.paidCount) + ' ödendi · ' : '') + pct(p) + '</div></div>' +
-      (!d.done ? '<div class="btn-row" style="margin-bottom:16px"><button class="btn primary" data-action="pay" data-id="' + d.id + '">' + I.check + 'Ödendi</button><button class="btn soft" data-action="partial" data-id="' + d.id + '" style="flex:0 0 40%">Başka tutar</button></div>' : '') +
+      '<div class="pct">' + (d.plan === 'taksit' ? d.count + ' taksitten ' + d.paidCount + "'" + suffix(d.paidCount) + ' ödendi · ' : '') + pct(p) + '</div></div>') +
+      (d.amtPending ? '<div class="btn-row" style="margin-bottom:16px"><button class="btn primary" data-action="recur-amount" data-id="' + d.id + '" data-test="tutar-gir">' + I.edit + 'Bu ayın tutarını gir</button></div>' : '') +
+      (!d.done && !d.amtPending ? '<div class="btn-row" style="margin-bottom:16px"><button class="btn primary" data-action="pay" data-id="' + d.id + '">' + I.check + 'Ödendi</button><button class="btn soft" data-action="partial" data-id="' + d.id + '" style="flex:0 0 40%">Başka tutar</button></div>' : '') +
       '<section class="card kv">' + rows.map(function (r) { return '<div class="r"><span>' + r[0] + '</span><b>' + r[1] + '</b></div>'; }).join('') + '</section>' +
       (!d.done ? '<button class="btn soft resched-btn" data-action="resched" data-id="' + d.id + '" data-test="tarih-degistir">' + I.cal + 'Ek süre / yeni tarih</button>' : '') +
       (d.note ? '<section class="card note-box">' + esc(d.note) + '</section>' : '') +
@@ -1217,7 +1423,10 @@
     var wasOpen = !!sheetOpen;
     closeSheet(true);
     render();
-    if (nd.done) {
+    if (nd.done && nd.recurId) {
+      // Düzenli fatura her ay gelir: kutlama ve final yok, sade bildirim
+      toast('<b>' + esc(nd.name) + '</b> · ' + esc(planText(nd).replace('Düzenli · ', '')) + ' ödendi' + (paid.cash ? ', kasadan düştü' : '') + '.', 'Geri al', function () { undo(id); });
+    } else if (nd.done) {
       celebrate();
       toast('Tebrikler! <b>' + esc(nd.name) + '</b> bitti.', 'Geri al', function () { undo(id); });
       if (L.isDebtFree(debts())) setTimeout(function () { Final.show(); }, 900);
@@ -1551,6 +1760,7 @@
     var n = L.normalize(d, t);
     if (n.done && !(old && old.done)) n.doneAt = t;
     if (old && old.sample) n.sample = true;
+    if (old && old.recurId) { n.recurId = old.recurId; n.recurMonth = old.recurMonth; }
     S.upsert(n);
     closeSheet();
     if (!old) { ui.tab = ui.tab === 'ayarlar' ? 'ana' : ui.tab; }
@@ -1639,19 +1849,22 @@
     if (err) { dialog({ title: 'Geri yüklenemedi', text: esc(err), ok: 'Tamam', onOk: function () { return true; } }); return; }
     // Eski yedek (sürüm 1) yalnız borç içerir: kasa ve gelirlere dokunulmaz. Yeni yedek her şeyi geri getirir.
     var st = L.migrate(obj), withMoney = (+obj.version || 1) >= 2;
+    // 1.8.0 öncesi yedekte düzenli borç yok: şimdiki düzenli borçlar olduğu gibi kalır
+    var withRecur = Array.isArray(obj.recurring), recurTxt = withRecur && st.recurring.length ? ' ' + st.recurring.length + ' düzenli borç da var.' : '';
     var cur = debts().length;
     var moneyTxt = withMoney ? ' ' + st.incomes.length + ' gelir ve ' + st.tx.length + ' hareket de var.' : ' (Eski yedek: içinde yalnız borçlar var; kasan ve gelirlerin olduğu gibi kalır.)';
     var had = cur || L.hasMoney(book());
     dialog({
       title: title || 'Yedek geri yüklensin mi?', test: 'geri-yukle-onay',
-      text: 'Yedekte ' + st.debts.length + ' borç var.' + moneyTxt + (had ? ' Şu anki ' + (withMoney ? 'bütün verilerin' : 'borçların') + ' yedektekilerle değiştirilecek. Şimdiki hâli ayrı bir yere kopyalanır, istersen geri dönersin.' : ''),
+      text: 'Yedekte ' + st.debts.length + ' borç var.' + moneyTxt + recurTxt + (had ? ' Şu anki ' + (withMoney ? 'bütün verilerin' : 'borçların') + ' yedektekilerle değiştirilecek. Şimdiki hâli ayrı bir yere kopyalanır, istersen geri dönersin.' : ''),
       ok: 'Geri yükle',
       onOk: function () {
         var t = today();
         if (had) snapshotNow();
         closeSheet(true);
         S.replaceAll(st.debts.map(function (d) { return L.normalize(d, t); }), obj.settings || null, {},
-          withMoney ? { tx: st.tx, incomes: st.incomes, plans: st.plans } : null);
+          withMoney ? { tx: st.tx, incomes: st.incomes, plans: st.plans } : null, withRecur ? st.recurring : null);
+        recurDay = null;
         applyTheme();
         ui.tab = 'ana';
         render(true);
@@ -1906,6 +2119,8 @@
       ev.preventDefault();
       onIncomeClick(gb); return;
     }
+    var rb = ev.target.closest ? ev.target.closest('[data-r]') : null;
+    if (rb && $('#rform') && $('#rform').contains(rb)) { ev.preventDefault(); onRecurClick(rb); return; }
     var b = ev.target.closest ? ev.target.closest('[data-action]') : null;
     var tab = ev.target.closest ? ev.target.closest('[data-tab]') : null;
     if (tab) { closeSheet(true); go(tab.getAttribute('data-tab')); return; }
@@ -1950,6 +2165,13 @@
       case 'edit': var d = S.find(id); closeSheet(true); openForm(d); break;
       case 'delete': confirmDelete(id); break;
       case 'add': openForm(); break;
+      case 'recur-add': closeSheet(true); openRecurForm(); break;
+      case 'recur-open': closeSheet(true); openRecurDetail(id); break;
+      case 'recur-edit': var rx = findIn(S.recurring(), id); closeSheet(true); if (rx) openRecurForm(rx); break;
+      case 'recur-pause': recurSetPaused(id, true); break;
+      case 'recur-resume': recurSetPaused(id, false); break;
+      case 'recur-delete': recurDelete(id); break;
+      case 'recur-amount': recurAmount(id); break;
       case 'sample': loadSample(); break;
       case 'clear-sample': clearSample(); break;
       case 'backup': backup(); break;
@@ -2005,6 +2227,7 @@
   document.addEventListener('change', function (ev) {
     var el = ev.target;
     if (el && el.id === 'g-day' && G) { readForm(G, '#gform'); drawIncome(); return; }
+    if (el && (el.id === 'r-day' || el.id === 'r-start') && RF) { readRecurForm(); drawRecurForm(); return; }
     if (el && el.id === 'f-start' && F) { F.start = el.value; F.startTouched = true; if (!F.hasPays && (!F.editId || F.start !== F.start0)) F.autoPaid = true; }
     if (el && el.id === 'f-day') { F.day = el.value; syncPaid(); var c = $('#calc'); var txt = planCalc(); if (c && txt) c.innerHTML = txt; else if (txt) drawFormKeep(); }
   });
@@ -2080,7 +2303,7 @@
     reset: function () { S.wipe(); applyTheme(); ui.tab = 'ana'; closeSheet(true); render(true); },
     restoreText: restoreText, showFinal: function () { Final.show({ preview: true }); }, theme: function () { return S.settings().theme; },
     openExpense: function () { openExpense(); }, openIncome: function () { openIncome(); }, openAddMenu: openAddMenu,
-    budget: function () { return L.budget(book(), debts(), today(), rate()); }, cash: cashNow, today: today,
+    budget: function () { return L.budget(book(), debts(), today(), rate(), S.recurring()); }, runRecur: function () { recurDay = null; return runRecur(true); }, cash: cashNow, today: today,
     rate: rate, viewCur: viewCur, fetchRate: fetchRate, yedekOn: yedekOn, yedekStatus: yedekStatus
   };
 })();

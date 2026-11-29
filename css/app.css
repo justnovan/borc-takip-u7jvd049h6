@@ -717,3 +717,22 @@ small.orig { display: block; font-size: 12px; font-weight: 600; color: var(--ink
 .code-card .code { font: 600 17px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .04em; text-align: center; word-break: break-all; padding: 4px 0 12px; color: var(--ink); -webkit-user-select: all; user-select: all; }
 .input.code-in { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; text-transform: uppercase; letter-spacing: .03em; }
 .card.kv .r b .ys-ok { color: var(--accent-ink); } .card.kv .r b .ys-err { color: var(--danger); } .card.kv .r b .ys-wait { color: var(--warn-ink); }
+
+/* ---------- 1.8.0: düzenli borç ---------- */
+.rtag { display: inline-flex; align-items: center; vertical-align: 2px; margin-left: 4px; padding: 2px 8px; border-radius: 9px; font-size: 11.5px; font-weight: 700; letter-spacing: .01em; color: var(--accent-ink); background: var(--accent-soft); white-space: nowrap; }
+.rtag-line { margin: 0 0 8px; text-align: center; }
+.rtag-line .rtag { margin: 0; font-size: 12.5px; padding: 3px 10px; }
+.rstate.off { display: inline-flex; padding: 3px 9px; border-radius: 9px; font-size: 12.5px; font-weight: 700; color: var(--warn-ink); background: var(--warn-soft); }
+.row .amt.pend, .pend { font-size: 13.5px; font-weight: 700; color: var(--warn-ink); }
+.pend-big { font-size: 26px; font-weight: 750; color: var(--warn-ink); }
+.hero .money.pending { font-size: 26px; color: #fff; opacity: .95; }
+.kv .r b .kv-sub { display: block; font-size: 12.5px; font-weight: 550; color: var(--ink2); margin-top: 2px; }
+.kv .r b .kv-link { min-height: 32px; margin: -6px -6px; font-size: 15px; }
+.recur-cta { display: flex; align-items: center; gap: 12px; width: 100%; margin: 14px 0 4px; padding: 14px 16px; border-radius: 18px; border: 1.5px dashed var(--line); background: transparent; color: var(--ink); text-align: left; }
+.recur-cta svg { width: 24px; height: 24px; flex: none; fill: none; stroke: var(--accent-ink); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.recur-cta svg.chev { width: 18px; height: 18px; stroke: var(--ink2); }
+.recur-cta span { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.recur-cta b { font-size: 15px; font-weight: 700; }
+.recur-cta small { font-size: 13px; color: var(--ink2); line-height: 1.35; }
+.rtag.first { margin-left: 0; margin-right: 2px; }
+.row .when.ok { color: var(--accent-ink); font-weight: 650; }
