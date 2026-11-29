@@ -1,5 +1,5 @@
 /* Borç Takip — çevrimdışı çalışma. Sürüm değişince eski önbellek silinir. */
-var CACHE = 'borc-takip-v1.4.0-b514f074d4';
+var CACHE = 'borc-takip-v1.5.0-817b7e723a';
 /* Yollar sw.js'e göre görelidir: alt yolda (ör. /depo/) da çalışır. */
 var FILES = [
   './',
@@ -25,9 +25,10 @@ var OPTIONAL = [
 
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) {
-    return c.addAll(FILES).then(function () {
+    // cache: 'reload' → tarayıcının HTTP önbelleğindeki eski dosyalar yeni sürüme karışmasın (GitHub Pages 10 dk önbellekler)
+    return c.addAll(FILES.map(function (f) { return new Request(f, { cache: 'reload' }); })).then(function () {
       return Promise.all(OPTIONAL.map(function (f) {
-        return fetch(f).then(function (r) { if (r && r.ok && r.status === 200) return c.put(f, r); }).catch(function () { });
+        return fetch(f, { cache: 'reload' }).then(function (r) { if (r && r.ok && r.status === 200) return c.put(f, r); }).catch(function () { });
       }));
     });
   }).then(function () { return self.skipWaiting(); }));

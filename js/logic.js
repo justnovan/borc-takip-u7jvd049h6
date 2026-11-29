@@ -74,7 +74,9 @@
 
   /* ---------- Para birimi (TL / Dolar) ----------
      Her borç kendi para biriminde saklanır: d.cur === 'USD' ise dolar, yoksa (eski kayıtlar dahil) TL.
-     Kasa, gelir ve harcamalar her zaman TL'dir. Kur = 1 doların TL karşılığı. */
+     Kasa her zaman TL'dir. Gelir ve planlı harcama da kendi biriminde saklanır (cur: 'USD' ya da yok = TL).
+     Kasaya giren/çıkan hareket (tx) her zaman TL kuruş tutar; dolar hareketin asıl tutarı tx.usd (sent) ve
+     o günkü kur tx.rate olarak saklanır, böylece kur sonradan değişse de kasa değişmez. Kur = 1 doların TL karşılığı. */
   var CURS = { TRY: { sym: '₺', name: 'TL' }, USD: { sym: '$', name: 'Dolar' } };
   function curCode(c) { return c === 'USD' ? 'USD' : 'TRY'; }
   function curSym(c) { return CURS[curCode(c)].sym; }
@@ -113,7 +115,7 @@
   /* "1.234,56" / "1234,56" / "1234.56" / "1.500" → sayı; geçersizse NaN */
   function parseAmount(v) {
     if (typeof v === 'number') return v;
-    var s = String(v == null ? '' : v).replace(/[\s₺TLtl]/g, '');
+    var s = String(v == null ? '' : v).replace(/[\s₺TLtl$]/g, '');
     if (!s) return NaN;
     if (s.indexOf(',') >= 0) {
       s = s.replace(/\./g, '').replace(',', '.');
@@ -393,7 +395,7 @@
        kasa = elle düzeltmeler + gelen gelirler − harcamalar − kasadan ödenen borçlar
      Bu yüzden silme, düzenleme ve geri almada kasa kendiliğinden doğru kalır.
      ===================================================================== */
-  var DATA_VERSION = 3;   // 3: borçta isteğe bağlı para birimi (cur: 'USD'); eski kayıtlar değişmeden TL kalır
+  var DATA_VERSION = 4;   // 3: borçta isteğe bağlı para birimi (cur: 'USD') · 4: gelir, harcama ve planda da; eski kayıtlar değişmeden TL kalır
   var MAX_K = 10000000000; // 100.000.000,00 ₺
   var CATS = [
     { id: 'market', label: 'Market' }, { id: 'yemek', label: 'Yemek' }, { id: 'ulasim', label: 'Ulaşım' },
@@ -419,7 +421,7 @@
   function readMoney(v, opts) {
     opts = opts || {};
     if (typeof v === 'number') { if (!isFinite(v)) return { err: ERR_BAD }; v = String(v); }
-    var s = String(v == null ? '' : v).replace(/[\s ₺]/g, '').replace(/tl/gi, '');
+    var s = String(v == null ? '' : v).replace(/[\s ₺$]/g, '').replace(/tl/gi, '');
     if (!s) return { err: 'Bir tutar yaz.' };
     var neg = false;
     if (s.charAt(0) === '-' || s.charAt(0) === '−') { neg = true; s = s.slice(1); }
@@ -455,13 +457,22 @@
   var TX_KINDS = ['gelir', 'harcama', 'duzeltme'];
   function validTx(t) {
     return !!t && typeof t === 'object' && !!t.id && TX_KINDS.indexOf(t.kind) >= 0 && isK(t.amount) && isDate(t.date) &&
-      (t.kind === 'duzeltme' ? t.amount !== 0 : t.amount > 0) && Math.abs(t.amount) <= MAX_K * 2;
+      (t.kind === 'duzeltme' ? t.amount !== 0 : t.amount > 0) && Math.abs(t.amount) <= MAX_K * 2 && validTxCur(t);
+  }
+  function okCur(c) { return c == null || c === 'USD'; }
+  function validTxCur(t) {
+    if (t.cur == null) return true;
+    return t.cur === 'USD' && (t.kind === 'gelir' || t.kind === 'harcama') && isK(t.usd) && t.usd > 0 && validRate(t.rate);
   }
   function validIncome(x) {
     return !!x && typeof x === 'object' && !!x.id && !!x.name && isK(x.amount) && x.amount > 0 && (x.kind === 'aylik' || x.kind === 'tek') && isDate(x.nextDate) &&
-      (x.kind === 'tek' || (x.day >= 1 && x.day <= 31));
+      (x.kind === 'tek' || (x.day >= 1 && x.day <= 31)) && okCur(x.cur);
   }
-  function validPlan(x) { return !!x && typeof x === 'object' && !!x.id && isK(x.amount) && x.amount > 0 && (x.date == null || x.date === '' || isDate(x.date)); }
+  function validPlan(x) { return !!x && typeof x === 'object' && !!x.id && isK(x.amount) && x.amount > 0 && (x.date == null || x.date === '' || isDate(x.date)) && okCur(x.cur); }
+  /* Kendi birimindeki kuruş/sent → TL kuruş (kur yoksa aynı sayı) */
+  function kToTL(k, cur, rate) { return curCode(cur) === 'USD' && validRate(rate) ? Math.round((+k || 0) * rate) : (+k || 0); }
+  /* Dolar tutarı (sent) o günkü kurla kasaya girecek hareket alanlarına çevirir */
+  function usdTx(tx, usdK, rate) { tx.amount = Math.round(usdK * rate); tx.cur = 'USD'; tx.usd = usdK; tx.rate = rate; return tx; }
 
   function emptyBook() { return { tx: [], incomes: [], plans: [] }; }
   function bookOf(b) { b = b || {}; return { tx: clone(b.tx || []), incomes: clone(b.incomes || []), plans: clone(b.plans || []) }; }
@@ -506,6 +517,8 @@
      aylik: her ayın "day" günü (31 = ay sonu; kısa aylarda son güne kayar) · tek: bir kez, nextDate günü */
   function makeIncome(o, today) {
     var x = { id: o.id, name: String(o.name || '').trim().slice(0, 60), amount: o.amount, kind: o.kind === 'tek' ? 'tek' : 'aylik', done: !!o.done };
+    if (o.cur === 'USD') x.cur = 'USD';   // TL gelirde alan hiç yazılmaz (eski kayıtlarla birebir aynı)
+    if (o.skipped && o.skipped.length) x.skipped = o.skipped.slice(-24);
     if (o.createdAt) x.createdAt = o.createdAt;
     if (o.sample) x.sample = true;
     if (x.kind === 'aylik') {
@@ -527,14 +540,18 @@
   function removeIncome(book, id) { var b = bookOf(book); b.incomes = b.incomes.filter(function (x) { return x.id !== id; }); return b; }
 
   /* "Geldi": tutar kasaya eklenir, gelir geçmişe yazılır; aylık gelir bir sonraki aya kayar.
-     Aynı dönem için ikinci kez basılırsa hiçbir şey değişmez. */
-  function receiveIncome(book, incomeId, date, txId, amountK, t) {
+     Aynı dönem için ikinci kez basılırsa hiçbir şey değişmez.
+     amountK gelirin kendi birimindedir. Dolar gelir o günkü kurla (rate) TL olarak kasaya girer; kur yoksa işlem yapılmaz. */
+  function receiveIncome(book, incomeId, date, txId, amountK, t, rate) {
     var b = bookOf(book), inc = findIn(b.incomes, incomeId);
     if (!inc || inc.done || !txId || findIn(b.tx, txId)) return b;
     var forDate = inc.nextDate;
     if (b.tx.some(function (x) { return x.kind === 'gelir' && x.incomeId === incomeId && x.forDate === forDate; })) return b;
     var amt = isK(amountK) && amountK > 0 ? amountK : inc.amount;
+    var usd = curOf(inc) === 'USD';
+    if (usd && !validRate(rate)) return b;
     var tx = { id: txId, kind: 'gelir', amount: amt, date: date, incomeId: incomeId, forDate: forDate, note: inc.name, t: t || 0 };
+    if (usd) usdTx(tx, amt, rate);
     if (inc.sample) tx.sample = true;
     if (!validTx(tx)) return b;
     b.tx.push(tx);
@@ -612,18 +629,19 @@
     while (d < before && n++ < 400) { out.push(d); d = addMonths(d, 1, inc.day); }
     return out;
   }
-  /* Ana gelir = en büyük aylık gelir (maaş). */
-  function mainIncome(incomes) {
-    var m = null;
+  /* Ana gelir = TL karşılığı en büyük aylık gelir (maaş). */
+  function mainIncome(incomes, rate) {
+    var m = null, mv = 0;
     (incomes || []).forEach(function (x) {
       if (x.kind !== 'aylik' || x.done) return;
-      if (!m || x.amount > m.amount || (x.amount === m.amount && x.nextDate < m.nextDate)) m = x;
+      var v = kToTL(x.amount, curOf(x), rate);
+      if (!m || v > mv || (v === mv && x.nextDate < m.nextDate)) { m = x; mv = v; }
     });
     return m;
   }
   /* Dönem sonu: bugünden SONRAKİ ilk maaş günü (o gün yeni dönem başlar). Maaş yoksa gelecek ayın 1'i (ay sonuna kadar). */
-  function periodEnd(incomes, today) {
-    var m = mainIncome(incomes);
+  function periodEnd(incomes, today, rate) {
+    var m = mainIncome(incomes, rate);
     if (!m) { var p = parse(today); return { end: addMonths(make(p.y, p.m, 1), 1, 1), main: null }; }
     var d = m.nextDate, n = 0;
     while (d <= today && n++ < 400) d = addMonths(d, 1, m.day);
@@ -640,10 +658,13 @@
   }
   function removePlan(book, id) { var b = bookOf(book); b.plans = b.plans.filter(function (x) { return x.id !== id; }); return b; }
   /* "Yapıldı": planlı harcama gerçek harcamaya dönüşür (kasadan düşer). İki kez basılırsa bir kez işlenir. */
-  function completePlan(book, planId, date, txId, amountK, t) {
+  function completePlan(book, planId, date, txId, amountK, t, rate) {
     var b = bookOf(book), pl = findIn(b.plans, planId);
     if (!pl || !txId || findIn(b.tx, txId)) return b;
+    var usd = curOf(pl) === 'USD';
+    if (usd && !validRate(rate)) return b;
     var tx = { id: txId, kind: 'harcama', amount: isK(amountK) && amountK > 0 ? amountK : pl.amount, cat: catOf(pl.cat), note: pl.note || '', date: date, fromPlan: clone(pl), t: t || 0 };
+    if (usd) usdTx(tx, tx.amount, rate);
     if (pl.sample) tx.sample = true;
     if (!validTx(tx)) return b;
     b.tx.push(tx);
@@ -662,20 +683,23 @@
   /* ---------- Ne kadar harcayabilirim? ----------
      serbest = kasa + (sonraki maaşa kadar gelecek gelirler) − (o güne kadar ödenecek borçlar) − (planlı harcamalar)
      günlük  = serbest ÷ sonraki maaşa kalan gün (bugün dahil), kuruşu aşağı yuvarlanır (fazla harcatmaz) */
+  function withOrig(o, src) { if (curOf(src) === 'USD') { o.cur = 'USD'; o.orig = src.amount; } return o; }
   function budget(book, debts, today, rate) {
     book = book || emptyBook();
-    var pe = periodEnd(book.incomes, today), end = pe.end, last = addDays(end, -1);
+    var pe = periodEnd(book.incomes, today, rate), end = pe.end, last = addDays(end, -1);
     var cash = cashK(book, debts, rate);
     var incomeItems = [], debtItems = [], planItems = [];
+    // Dolar gelir ve planlar bugünkü kurla TL'ye çevrilerek hesaba girer (henüz kasaya girmedikleri için)
     (book.incomes || []).forEach(function (inc) {
-      incomeDates(inc, end).forEach(function (dt) { incomeItems.push({ id: inc.id, name: inc.name, date: dt, amount: inc.amount, late: dt < today, main: pe.main && inc.id === pe.main.id }); });
+      var tl = kToTL(inc.amount, curOf(inc), rate);
+      incomeDates(inc, end).forEach(function (dt) { incomeItems.push({ id: inc.id, name: inc.name, date: dt, amount: tl, late: dt < today, main: pe.main && inc.id === pe.main.id, cur: curOf(inc), orig: inc.amount }); });
     });
     (debts || []).forEach(function (d) {
       if (d.done) return;
       schedule(d, last).forEach(function (e) { debtItems.push({ id: d.id, name: d.name, date: e.date, amount: toK(convert(e.amount, curOf(d), 'TRY', rate)), late: e.date < today, cur: curOf(d) }); });
     });
     (book.plans || []).forEach(function (p) {
-      if (!p.date || p.date < end) planItems.push({ id: p.id, name: p.note || catLabel(p.cat), date: p.date || null, amount: p.amount });
+      if (!p.date || p.date < end) planItems.push({ id: p.id, name: p.note || catLabel(p.cat), date: p.date || null, amount: kToTL(p.amount, curOf(p), rate), cur: curOf(p), orig: p.amount });
     });
     function byDate(a, b) { return (a.date || '9999') < (b.date || '9999') ? -1 : (a.date || '9999') > (b.date || '9999') ? 1 : 0; }
     incomeItems.sort(byDate); debtItems.sort(byDate); planItems.sort(byDate);
@@ -689,8 +713,8 @@
       cash: cash, incomeK: incomeK, debtK: debtK, planK: planK, free: free, days: days,
       daily: free > 0 ? Math.floor(free / days) : 0,
       end: end, last: last, main: pe.main ? clone(pe.main) : null,
-      nextPay: pe.main ? { date: payDate, days: daysBetween(today, payDate), amount: pe.main.amount, name: pe.main.name } : null,
-      pendingMain: pe.main && pe.main.nextDate <= today ? { date: pe.main.nextDate, amount: pe.main.amount, name: pe.main.name, id: pe.main.id } : null,
+      nextPay: pe.main ? withOrig({ date: payDate, days: daysBetween(today, payDate), amount: kToTL(pe.main.amount, curOf(pe.main), rate), name: pe.main.name }, pe.main) : null,
+      pendingMain: pe.main && pe.main.nextDate <= today ? withOrig({ date: pe.main.nextDate, amount: kToTL(pe.main.amount, curOf(pe.main), rate), name: pe.main.name, id: pe.main.id }, pe.main) : null,
       incomeItems: incomeItems, debtItems: debtItems, planItems: planItems
     };
   }
@@ -719,7 +743,8 @@
       out.push({ key: 'tx-' + t.id, type: type, id: t.id, date: t.date, t: t.t || 0, cat: t.kind === 'harcama' ? catOf(t.cat) : null,
         amount: t.kind === 'harcama' ? -t.amount : t.amount,
         title: t.kind === 'duzeltme' ? 'Kasa düzeltildi' : (t.note || (t.kind === 'gelir' ? 'Gelir' : catLabel(t.cat))),
-        target: t.target, incomeId: t.incomeId || null, fromPlan: !!t.fromPlan });
+        target: t.target, incomeId: t.incomeId || null, fromPlan: !!t.fromPlan,
+        origCur: t.cur === 'USD' ? 'USD' : 'TRY', origK: t.cur === 'USD' ? (t.kind === 'harcama' ? -t.usd : t.usd) : null, txRate: t.rate || null });
     });
     (debts || []).forEach(function (d) {
       (d.payments || []).forEach(function (p, i) {
@@ -804,7 +829,8 @@
     budget: budget, monthSummary: monthSummary, movements: movements, migrate: migrate,
     nextIncomeDate: nextIncomeDate, healIncomes: healIncomes,
     // para birimi
-    CURS: CURS, curCode: curCode, curSym: curSym, curOf: curOf, validRate: validRate, convert: convert, payK: payK, debtIn: debtIn, readRate: readRate
+    CURS: CURS, curCode: curCode, curSym: curSym, curOf: curOf, validRate: validRate, convert: convert, payK: payK, debtIn: debtIn, readRate: readRate,
+    kToTL: kToTL, usdTx: usdTx
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Logic = api;

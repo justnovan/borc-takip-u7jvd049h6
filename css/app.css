@@ -700,3 +700,10 @@ small.orig { display: block; font-size: 12px; font-weight: 600; color: var(--ink
 .cur-seg { margin-bottom: 4px; }
 .cur-fixed { font-size: 14px; color: var(--ink2); margin: 0 2px 14px; }
 .hint.conv { margin: -6px 2px 14px; font-size: 13px; color: var(--ink3); font-weight: 600; }
+/* ---------- Dolar gelir/harcama ve sürüm bandı (1.5.0) ---------- */
+.conv-note { font-size: 13px; color: var(--ink3); font-weight: 600; margin: -4px 0 10px; }
+.update-band { position: fixed; left: 12px; right: 12px; top: calc(env(safe-area-inset-top, 0px) + 10px); z-index: 9999;
+  display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 16px; border-radius: 16px;
+  background: var(--ink, #111); color: var(--card, #fff); box-shadow: 0 6px 24px rgba(0, 0, 0, .25); font-size: 14px; font-weight: 650; }
+.update-band span { flex: 1; }
+.update-band button { flex: none; height: 36px; padding: 0 16px; border-radius: 12px; background: var(--card, #fff); color: var(--ink, #111); font-weight: 750; font-size: 14px; }

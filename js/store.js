@@ -108,7 +108,7 @@
     },
     exportData: function () {
       return {
-        app: 'borc-takip', version: 3, exportedAt: new Date().toISOString(),
+        app: 'borc-takip', version: (root.Logic && root.Logic.DATA_VERSION) || 4, exportedAt: new Date().toISOString(),
         debts: state.debts, tx: state.tx, incomes: state.incomes, plans: state.plans, settings: state.settings
       };
     }
