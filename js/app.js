@@ -442,13 +442,6 @@
         '<b class="a-v muted">Eklenmedi</b><span class="a-s link">Maaş ekle ›</span><span class="hidden" data-test="gun" data-k="' + b.days + '"></span></button>';
     }
     out += '</div>';
-    out += '<div class="spend-top"><div class="label">Harcayabileceğin para' + (b.nextPay ? ' <small>(maaşa kadar)</small>' : ' <small>(ay sonuna kadar)</small>') + '</div></div>';
-    out += '<div class="big' + (neg ? ' neg' : '') + '" data-test="serbest" data-k="' + b.free + '">' + kmoney(b.free) + '</div>';
-    if (neg) out += '<div class="daily danger" data-test="acik">' + I.warn + '<span>Bu dönem açık veriyorsun: <b>' + esc(kshort(-b.free)) + '</b> eksik. Yeni harcama yapmadan önce bir düşün.</span></div>';
-    else out += '<div class="daily">' + I.clock + '<span>Günde en çok <b class="num" data-test="gunluk" data-k="' + b.daily + '">' + esc(kshort(b.daily)) + '</b> harcayabilirsin.</span></div>';
-    out += '<div class="stats">' + stat('Gelecek para', '<span class="pos">+' + esc(kshort(b.incomeK)) + '</span>') + stat('Ödenecek ve planlı', '−' + esc(kshort(b.debtK + b.planK))) + '</div>';
-    out += '<button class="how' + (ui.how ? ' open' : '') + '" data-action="how" aria-expanded="' + (ui.how ? 'true' : 'false') + '">' + I.down + 'Nasıl hesaplandı?</button>';
-    if (ui.how) out += '<div class="how-txt" data-test="nasil">' + howText(b) + '</div>';
     out += '<div class="btn-row spend-btns"><button class="btn primary" data-action="add-expense" data-test="harcama-ekle">' + I.minus + 'Harcama</button>' +
       '<button class="btn soft" data-action="add-income" data-test="gelir-ekle">' + I.plus + 'Gelir</button></div>';
     return out + '</section>';
@@ -477,8 +470,6 @@
     var cash = cashNow();
     var out = '<header class="topbar"><div class="tb-left"><button class="icon-btn bg back-btn" data-action="go-home" aria-label="Ana ekrana dön">' + I.back + '</button>' +
       '<div><div class="eyebrow">Kasa · gelir · harcama</div><h1>Param</h1></div></div></header>';
-    out += '<section class="card cashbox" data-test="kasa-kart"><div class="cb-mid"><div class="label">Kasada şu an</div><div class="big">' + kmoney(cash) + '</div></div>' +
-      '<button class="btn soft small" data-action="cash-edit">' + I.edit + 'Düzelt</button></section>';
     out += '<div class="seg wide para-seg" role="tablist">' + [['ay', 'Bu ay'], ['hareket', 'Hareketler'], ['beklenen', 'Beklenen']].map(function (x) {
       return '<button data-action="para-seg" data-v="' + x[0] + '" class="' + (ui.paraSeg === x[0] ? 'on' : '') + '">' + x[1] + '</button>';
     }).join('') + '</div>';
@@ -735,7 +726,7 @@
     if (!isNew) { toast('Değişiklikler kaydedildi.'); return; }
     var shown = kOwn(r.k, cur) + (usd && !plan ? ' (' + kshortTL(rec.amount) + ')' : '');
     if (plan) toast('<b>' + esc(note || L.catLabel(cat)) + '</b> planlandı · ' + esc(shown) + ' ayrıldı', 'Geri al', function () { setBook(L.removePlan(book(), id)); render(); });
-    else toast('<b>' + esc(shown) + '</b> harcandı · kasada ' + esc(kshort(cashNow())) + ' kaldı', 'Geri al', function () { setBook(L.removeTx(book(), id)); render(); toast('Harcama geri alındı.'); });
+    else toast('<b>' + esc(shown) + '</b> harcandı', 'Geri al', function () { setBook(L.removeTx(book(), id)); render(); toast('Harcama geri alındı.'); });
   }
   function deleteExpense() {
     var src = X && X.src, isPlan = X && X.srcKind === 'plan';
@@ -1237,7 +1228,7 @@
 
     var cashPay = s.cashPay !== false;
     out += '<div class="group-title">Para</div><section class="card set" data-test="ayar-para">' +
-      '<button class="r" data-action="cash-edit"><span class="ic">' + I.wallet + '</span><span class="mid">Kasayı düzelt<small>Şu an: ' + esc(kshort(cashNow())) + '</small></span>' + I.chev + '</button>' +
+      '<button class="r" data-action="cash-edit"><span class="ic">' + I.wallet + '</span><span class="mid">Kasayı düzelt</span>' + I.chev + '</button>' +
       '<button class="r" data-action="toggle-cashpay" role="switch" aria-checked="' + cashPay + '" data-test="kasadan-dus"><span class="ic">' + I.lira + '</span><span class="mid">Borç ödeyince kasadan düş<small>' +
       (cashPay ? 'Açık: "Ödendi" deyince tutar kasandan düşer.' : 'Kapalı: borç ödemeleri kasanı değiştirmez.') + '</small></span><span class="switch' + (cashPay ? ' on' : '') + '"></span></button>' +
       '<button class="r" data-action="go-para" data-seg="beklenen"><span class="ic">' + I.gelir + '</span><span class="mid">Gelirlerim ve planlarım<small>Maaş, gelecek paralar, yapacağın harcamalar</small></span>' + I.chev + '</button>' +
