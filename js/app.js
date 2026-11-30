@@ -265,7 +265,7 @@
     lastWarn = yedekOn() && Y.needsWarn(Y.cfg());
     if (lastWarn) out += banner('warn', I.shield, '<b>Yedek 3 gündür alınamadı.</b>', 'Bak', 'yedek-open');
 
-    out += hasM ? spendCard(bud) + monthMini(t) : setupCard();
+    out += hasM ? spendCard(bud) + monthMini(t) : '';
     if (!all.length) {
       return out + '<div class="section-title"><h2>Borçların</h2></div>' +
         '<section class="card allclear nodebt"><div class="ok">' + I.check + '</div><h3>Kayıtlı borcun yok</h3><p>Borcun varsa ekle; ödeme günlerini harcama hesabına katalım.</p>' +
@@ -355,9 +355,8 @@
   function emptyHome() {
     return '<section class="empty" data-test="bos">' + emptyArt() +
       '<h2>Paranı ve borçlarını tek yerde topla</h2>' +
-      '<p>Elindeki parayı, maaşını ve borçlarını ekle. Ne kadar harcayabileceğini ve hangi borcu ne zaman ödeyeceğini sana biz söyleyelim.</p>' +
-      '<button class="btn primary" data-action="cash-edit">' + I.wallet + 'Elimdeki parayı gir</button>' +
-      '<button class="btn soft" data-action="add">' + I.plus + 'Borç ekle</button>' +
+      '<p>Borçlarını ekle, hangi borcu ne zaman ödeyeceğini sana biz söyleyelim.</p>' +
+      '<button class="btn primary" data-action="add">' + I.plus + 'Borç ekle</button>' +
       '<button class="btn plain" data-action="sample">' + I.spark + 'Örnek verilerle dene</button>' +
       '<div class="privacy">' + I.lock + 'Verilerin yalnızca bu telefonda durur.</div></section>';
   }
@@ -586,7 +585,6 @@
       pick('add-income', I.gelir, 'cat-gelir', 'Gelir', 'Maaş, ek gelir, gelecek para', 'ekle-gelir') +
       pick('add', I.kart, '', 'Borç', 'Kart, kredi, kişiye borç, fatura', 'ekle-borc') +
       pick('recur-add', I.cal, '', 'Düzenli borç', 'Her ay gelen fatura, kira, abonelik', 'ekle-duzenli') +
-      pick('cash-edit', I.wallet, 'cat-kasa', 'Kasamı düzelt', 'Şu an elimdeki parayı gir', 'ekle-kasa') +
       '</section><div style="height:calc(var(--sab) + 6px)"></div></div>');
   }
 
@@ -1228,7 +1226,6 @@
 
     var cashPay = s.cashPay !== false;
     out += '<div class="group-title">Para</div><section class="card set" data-test="ayar-para">' +
-      '<button class="r" data-action="cash-edit"><span class="ic">' + I.wallet + '</span><span class="mid">Kasayı düzelt</span>' + I.chev + '</button>' +
       '<button class="r" data-action="toggle-cashpay" role="switch" aria-checked="' + cashPay + '" data-test="kasadan-dus"><span class="ic">' + I.lira + '</span><span class="mid">Borç ödeyince kasadan düş<small>' +
       (cashPay ? 'Açık: "Ödendi" deyince tutar kasandan düşer.' : 'Kapalı: borç ödemeleri kasanı değiştirmez.') + '</small></span><span class="switch' + (cashPay ? ' on' : '') + '"></span></button>' +
       '<button class="r" data-action="go-para" data-seg="beklenen"><span class="ic">' + I.gelir + '</span><span class="mid">Gelirlerim ve planlarım<small>Maaş, gelecek paralar, yapacağın harcamalar</small></span>' + I.chev + '</button>' +
