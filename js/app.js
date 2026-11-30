@@ -433,9 +433,7 @@
     var neg = b.free < 0;
     var out = '<section class="card spend" data-test="harca-kart">';
     // Varlıklar: kasadaki güncel para ve sonraki maaş, ilk bakışta görünsün
-    out += '<div class="assets" data-test="varliklar">' +
-      '<button class="asset" data-action="cash-edit" aria-label="Kasadaki parayı düzelt"><span class="a-k">' + I.wallet + 'Kasada şu an</span>' +
-      '<b class="a-v num' + (b.cash < 0 ? ' danger-text' : '') + '" data-test="kasa" data-k="' + b.cash + '">' + esc(kshort(b.cash)) + '</b><span class="a-s">Düzelt ›</span></button>';
+    out += '<div class="assets" data-test="varliklar">';
     if (b.nextPay) {
       out += '<button class="asset" data-action="go-para" data-seg="beklenen" data-test="sonraki-maas"><span class="a-k">' + I.cal + 'Sonraki ' + esc(b.nextPay.name.toLocaleLowerCase('tr')) + '</span>' +
         '<b class="a-v" data-test="maas-tarih" data-v="' + b.nextPay.date + '">' + esc(L.fmtDayMonth(b.nextPay.date)) + '</b><span class="a-s"><span class="pos">+' + esc(kshort(b.nextPay.amount)) + '</span> · <span data-test="gun" data-k="' + b.days + '">' + esc(L.relLabel(b.nextPay.days)) + '</span></span></button>';

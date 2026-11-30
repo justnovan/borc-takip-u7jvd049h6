@@ -660,7 +660,7 @@ input[type="date"]::-webkit-date-and-time-value { text-align: left; }
 }
 
 /* ---------- Varlıklar (kasa + sonraki maaş), önerilen sıralama, ek süre ---------- */
-.assets { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 0 14px; }
+.assets { display: grid; grid-template-columns: 1fr; gap: 10px; margin: 0 0 14px; }
 .asset { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; text-align: left; padding: 11px 12px 10px; border-radius: 16px; background: var(--card2); border: 1px solid var(--line); }
 .asset .a-k { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink2); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .asset .a-k svg { width: 16px; height: 16px; flex: none; fill: none; stroke: var(--accent-ink); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
