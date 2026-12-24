@@ -25,10 +25,24 @@
     return v;
   }
 
+  /* Okunamayan kayıt silinmez: üzerine yazılmadan önce ham hâli ayrı anahtara kopyalanır (aynısı ikinci kez kopyalanmaz) */
+  var unsaved = null;
+  function keepBroken(txt) {
+    var P = KEY + '-bozuk-';
+    try {
+      for (var i = 0; i < localStorage.length; i++) { var k = localStorage.key(i); if (k.indexOf(P) === 0 && localStorage.getItem(k) === txt) return true; }
+      localStorage.setItem(P + Date.now(), txt);
+      return true;
+    } catch (e) { return false; }
+  }
+
   function load() {
-    var raw = null;
-    try { raw = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { raw = null; }
-    var st = raw && typeof raw === 'object' ? raw : {};
+    var raw = null, txt = null, broken = false;
+    try { txt = localStorage.getItem(KEY); } catch (e) { txt = null; }
+    try { raw = JSON.parse(txt || 'null'); } catch (e) { raw = null; broken = true; }
+    if (txt && (!raw || typeof raw !== 'object' || Array.isArray(raw))) { broken = txt !== 'null'; raw = null; }
+    unsaved = broken && !keepBroken(txt) ? txt : null;
+    var st = raw || {};
     var oldVersion = +st.version || 1;
     // Veri göçü (sürüm 1: yalnız borçlar → sürüm 2: borç + kasa/gelir/harcama). Hiçbir borç kaybolmaz.
     if (root.Logic && root.Logic.migrate) st = root.Logic.migrate(st);
@@ -39,6 +53,9 @@
     st.recurring = Array.isArray(st.recurring) ? st.recurring : [];
     st.settings = Object.assign({}, DEFAULTS, st.settings || {});
     st.meta = st.meta || {};
+    if (broken) st.meta.okunamadi = new Date().toISOString();
+    // Kalanı ya da ödeme listesi hiç yazılmamış çok eski kayıt: eksik alan tamamlanır
+    if (root.Logic && root.Logic.normalize) st.debts = st.debts.map(function (d) { return d.balance === undefined || !d.payments ? root.Logic.normalize(d, root.Logic.todayStr()) : d; });
     st.debts = fixText(st.debts);
     st.tx = fixText(st.tx);
     st.incomes = fixText(st.incomes);
@@ -62,10 +79,22 @@
   function save() {
     state.meta.changedAt = new Date().toISOString();
     try {
+      if (unsaved != null) { if (!keepBroken(unsaved)) throw new Error('kopya'); unsaved = null; }
       localStorage.setItem(KEY, JSON.stringify(state));
       if (root.Yedek) root.Yedek.changed();   // otomatik yedek: birkaç saniye içinde şifreli kopya gider
       return true;
-    } catch (e) { return false; }
+    } catch (e) {
+      // Yazılamadı (ör. yer yok): ekran telefonda gerçekten kayıtlı olanı göstersin, kullanıcıya söylensin
+      state = load();
+      if (Store.onFail) Store.onFail();
+      return false;
+    }
+  }
+  /* Kenara ayrılmış bozuk kayıtları birleştir (aynısı bir kez durur) */
+  function mergeAside(a, b) {
+    var seen = {}, out = [];
+    (a || []).concat(b || []).forEach(function (x) { var k = JSON.stringify([x && x.yer, x && x.kayit]); if (!seen[k]) { seen[k] = 1; out.push(x); } });
+    return out;
   }
 
   function uid(p) { return (p || 'b') + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
@@ -80,10 +109,12 @@
     /* Önerilen sıralama: puan formülü logic.js'teki saf siralamaPuani() fonksiyonundadır (birim testli). */
     siraliBorclar: function (today) { return root.Logic.onerilenSira(state.debts, today); },
     find: function (id) { for (var i = 0; i < state.debts.length; i++) if (state.debts[i].id === id) return state.debts[i]; return null; },
-    upsert: function (d) {
+    onFail: null,
+    /* at: yeni eklenirken sıradaki yeri (silineni geri alınca eski yerine döner) */
+    upsert: function (d, at) {
       var i = -1;
       for (var k = 0; k < state.debts.length; k++) if (state.debts[k].id === d.id) i = k;
-      if (i >= 0) state.debts[i] = d; else state.debts.push(d);
+      if (i >= 0) state.debts[i] = d; else if (at >= 0) state.debts.splice(at, 0, d); else state.debts.push(d);
       return save();
     },
     remove: function (id) {
@@ -106,12 +137,13 @@
       return save();
     },
     /* recurring verilmezse (eski yedek, örnek veri) şimdiki düzenli borçlar olduğu gibi kalır */
-    replaceAll: function (debts, settings, meta, book, recurring) {
+    replaceAll: function (debts, settings, meta, book, recurring, aside) {
       state.debts = debts || [];
       if (settings) state.settings = Object.assign({}, DEFAULTS, settings);
       state.meta = Object.assign({}, state.meta, meta || {});
       if (book) { state.tx = book.tx || []; state.incomes = book.incomes || []; state.plans = book.plans || []; }
       if (recurring) state.recurring = recurring;
+      if (aside && aside.length) state.ayrilan = mergeAside(state.ayrilan, aside);
       return save();
     },
     wipe: function () {
@@ -119,10 +151,12 @@
       state = load();
     },
     exportData: function () {
-      return {
+      var o = {
         app: 'borc-takip', version: (root.Logic && root.Logic.DATA_VERSION) || 6, exportedAt: new Date().toISOString(),
         debts: state.debts, tx: state.tx, incomes: state.incomes, plans: state.plans, recurring: state.recurring, settings: state.settings
       };
+      if (state.ayrilan && state.ayrilan.length) o.ayrilan = state.ayrilan;
+      return o;
     }
   };
   root.Store = Store;

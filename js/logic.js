@@ -206,6 +206,16 @@
     return { balance: d.balance, paidCount: d.paidCount, nextDue: d.nextDue, periodPaid: d.periodPaid || 0, done: !!d.done, doneAt: d.doneAt || null };
   }
 
+  /* Bir sonraki dönemin günü. Bu dönemin tarihi ertelendiyse ya da öne alındıysa hesap asıl günden yapılır:
+     28 Aralık → 3 Ocak'a ertelenen ödeme bitince sıradaki 28 Ocak'tır (28 Şubat değil). Sonuç hep şimdiki tarihten sonradır. */
+  function nextPeriod(d) {
+    var ch = d.dateChanges || [], base = d.nextDue;
+    for (var i = ch.length - 1; i >= 0 && ch[i] && ch[i].to === base && isDate(ch[i].from); i--) base = ch[i].from;
+    var n = addMonths(base, 1, d.day), guard = 0;
+    while (n <= d.nextDue && guard++ < 1200) n = addMonths(n, 1, d.day);
+    return n;
+  }
+
   /* Ödeme uygula. amount verilmezse bu dönemin tutarı ödenir. Yeni nesne döner.
      extra: ödeme kaydına eklenecek alanlar (örn. { cash: true, t: zaman }).
      Aynı id ile ikinci kez çağrılırsa hiçbir şey değişmez (çift dokunma koruması). */
@@ -225,7 +235,7 @@
       while (d.periodPaid + EPS >= d.amount && guard++ < 1000) {
         d.periodPaid = round2(d.periodPaid - d.amount);
         d.paidCount += 1;
-        d.nextDue = addMonths(d.nextDue, 1, d.day);
+        d.nextDue = nextPeriod(d);
         if (d.plan === 'taksit' && d.count > 0 && d.paidCount >= d.count) break;
         if (d.balance <= EPS) break;
       }
@@ -244,6 +254,13 @@
     if (!d.payments || !d.payments.length) return d;
     var p = d.payments.pop();
     var s = p.prev;
+    if (!s || typeof s !== 'object') {   // önceki hâli yazılmamış eski/bozuk kayıt: yalnız tutar geri eklenir
+      d.balance = round2((+d.balance || 0) + (+p.amount || 0));
+      if (d.total < d.balance) d.total = d.balance;
+      d.done = false; delete d.doneAt;
+      if (d.plan === 'taksit' && d.count > 0 && d.paidCount >= d.count) d.paidCount = d.count - 1;
+      return d;
+    }
     d.balance = s.balance; d.paidCount = s.paidCount; d.nextDue = s.nextDue;
     d.periodPaid = s.periodPaid; d.done = s.done; d.doneAt = s.doneAt;
     return d;
@@ -353,7 +370,7 @@
       if (d.plan === 'taksit' && d.count > 0 && k === d.count - 1) amt = round2(bal); // son taksit kalanı kapatır
       out.push({ id: d.id, date: date, amount: amt, no: k + 1 });
       bal = round2(bal - amt); k += 1; first = false; n += 1;
-      date = addMonths(date, 1, d.day);
+      date = n === 1 ? nextPeriod(d) : addMonths(date, 1, d.day);
     }
     return out;
   }
@@ -914,17 +931,61 @@
       .sort(function (a, b) { return a.nextDue < b.nextDue ? 1 : a.nextDue > b.nextDue ? -1 : 0; });
   }
 
+  /* ---------- Bozuk kayıtlar: hiçbiri atılmaz ----------
+     Onarılabilen borç en az dokunuşla açılır hâle gelir; anlaşılamayan kayıt listeden çıkar ama st.ayrilan içinde
+     { yer, at, kayit } olarak durur (yedeklere de girer). Sağlam kayda hiç dokunulmaz. */
+  function debtOk(d) {
+    return !!d && typeof d === 'object' && !Array.isArray(d) && typeof d.id === 'string' && !!d.id && typeof d.name === 'string' && !!d.name &&
+      ['taksit', 'aylik', 'tek'].indexOf(d.plan) >= 0 && isDate(d.nextDue) &&
+      (d.payments === undefined || (Array.isArray(d.payments) && d.payments.every(function (p) { return !!p && typeof p === 'object' && isDate(p.date) && typeof p.amount === 'number' && isFinite(p.amount); }))) &&
+      (d.balance === undefined || (typeof d.balance === 'number' && isFinite(d.balance))) && typeof d.total === 'number' && isFinite(d.total) &&
+      (d.plan === 'tek' || (d.day >= 1 && d.day <= 31)) &&
+      (d.dateChanges == null || (Array.isArray(d.dateChanges) && d.dateChanges.every(function (c) { return !!c && isDate(c.from) && isDate(c.to); }))) &&
+      (d.recurId == null || /^\d{4}-\d{2}$/.test(d.recurMonth));
+  }
+  function repairDebt(d, i) {
+    if (!d || typeof d !== 'object' || Array.isArray(d)) return null;
+    var o = clone(d), has = +o.total > 0 || +o.balance > 0 || o.name || (o.payments && o.payments.length);
+    if (!has) return null;
+    o.id = o.id ? String(o.id) : 'onar-' + i;
+    o.name = o.name ? String(o.name) : 'Adsız borç';
+    if (['taksit', 'aylik', 'tek'].indexOf(o.plan) < 0) o.plan = +o.count > 0 && +o.amount > 0 ? 'taksit' : +o.amount > 0 && o.day ? 'aylik' : 'tek';
+    o.payments = (Array.isArray(o.payments) ? o.payments : []).filter(function (p) { return !!p && typeof p === 'object' && isDate(p.date) && isFinite(+p.amount); })
+      .map(function (p) { p.amount = +p.amount; return p; });
+    if (o.dateChanges != null) {
+      o.dateChanges = (Array.isArray(o.dateChanges) ? o.dateChanges : []).filter(function (c) { return !!c && isDate(c.from) && isDate(c.to); });
+      if (!o.dateChanges.length) delete o.dateChanges;
+    }
+    if (o.recurId != null && !/^\d{4}-\d{2}$/.test(o.recurMonth)) {
+      if (isDate(o.nextDue)) o.recurMonth = monthKey(o.nextDue); else { delete o.recurId; delete o.recurMonth; }
+    }
+    ['total', 'balance'].forEach(function (k) { if (typeof o[k] !== 'number' || !isFinite(o[k])) { var n = o[k] == null || o[k] === '' ? NaN : +o[k]; if (isFinite(n)) o[k] = n; else delete o[k]; } });
+    if (o.plan !== 'tek' && !(o.day >= 1 && o.day <= 31) && isDate(o.nextDue)) o.day = parse(o.nextDue).d;
+    return normalize(o, isDate(o.start) ? o.start : todayStr());
+  }
+  function sweep(st) {
+    var kenar = Array.isArray(st.ayrilan) ? st.ayrilan : [], once = kenar.length, ids = {};
+    function ayir(yer, x) { kenar.push({ yer: yer, at: todayStr(), kayit: x === undefined ? null : x }); }
+    st.debts = st.debts.map(function (d, i) {
+      if (debtOk(d)) return d;
+      ayir('debts', d);
+      return repairDebt(d, i);
+    }).filter(Boolean);
+    st.debts.forEach(function (d) { while (ids[d.id]) d.id += '-2'; ids[d.id] = 1; });
+    [['tx', validTx], ['incomes', validIncome], ['plans', validPlan], ['recurring', validRecur]].forEach(function (p) {
+      st[p[0]] = (Array.isArray(st[p[0]]) ? st[p[0]] : []).filter(function (x) { if (p[1](x)) return true; ayir(p[0], x); return false; });
+    });
+    if (kenar.length) st.ayrilan = kenar;
+    return kenar.length - once;
+  }
+
   /* ---------- Veri göçü: eski sürüm (yalnız borçlar) → yeni yapı ---------- */
   function migrate(raw) {
     var st = raw && typeof raw === 'object' && !Array.isArray(raw) ? clone(raw) : {};
     var v = +st.version || 1;
     st.debts = Array.isArray(st.debts) ? st.debts : [];
-    if (v < 2) { st.tx = st.tx || []; st.incomes = st.incomes || []; st.plans = st.plans || []; }
-    st.tx = Array.isArray(st.tx) ? st.tx.filter(validTx) : [];
-    st.incomes = Array.isArray(st.incomes) ? st.incomes.filter(validIncome) : [];
-    st.plans = Array.isArray(st.plans) ? st.plans.filter(validPlan) : [];
-    // 6: düzenli borç şablonları (yoksa boş liste; eski veride hiçbir şey değişmez)
-    st.recurring = Array.isArray(st.recurring) ? st.recurring.filter(validRecur) : [];
+    // Kasa (2) ve düzenli borç (6) listeleri yoksa boş eklenir. Bozuk kayıt atılmaz, kenara ayrılır (sweep).
+    sweep(st);
     // 5: her borca başlangıç tarihi (yoksa kayıt gününden / mevcut takvimden çıkarılır; başka alana dokunulmaz)
     st.debts = st.debts.map(function (d) {
       if (!d || typeof d !== 'object' || isDate(d.start)) return d;
@@ -956,6 +1017,16 @@
     return null;
   }
 
+  /* Geri yüklenecek yedeği hazırla. Birkaç bozuk kayıt bütün yedeği geri çevirmez: sağlamlar yüklenir, bozuklar kenara ayrılır.
+     { err } ya da { st } döner. */
+  function readBackup(obj) {
+    if (!obj || typeof obj !== 'object' || obj.app !== 'borc-takip' || !Array.isArray(obj.debts)) return { err: validateBackup(obj) || 'Dosya okunamadı.' };
+    var once = Array.isArray(obj.ayrilan) ? obj.ayrilan.length : 0, st = migrate(obj);
+    var dolu = st.debts.length + st.tx.length + st.incomes.length + st.plans.length + st.recurring.length;
+    if (!dolu && (st.ayrilan || []).length > once) return { err: 'Yedek dosyası bozuk görünüyor.' };
+    return { st: st };
+  }
+
   /* ---------- Kur cevabını oku (ücretsiz, anahtarsız kaynaklar) ----------
      er: https://open.er-api.com/v6/latest/USD  · ff: https://api.frankfurter.dev/v1/latest?base=USD&symbols=TRY
      { rate, date } ya da null döner. Saçma değerler (0, NaN, aşırı uç) kabul edilmez. */
@@ -979,8 +1050,8 @@
     fmtMoney: fmtMoney, parseAmount: parseAmount,
     normalize: normalize, dueAmount: dueAmount, applyPayment: applyPayment, undoLast: undoLast,
     status: status, bucketOf: bucketOf, prioritize: prioritize, siralamaPuani: siralamaPuani, onerilenSira: onerilenSira, KUCUK_BORC: KUCUK_BORC,
-    reschedule: reschedule, canUndoReschedule: canUndoReschedule, undoReschedule: undoReschedule, schedule: schedule, upcoming: upcoming,
-    payoffDate: payoffDate, summary: summary, progressOf: progressOf, badgeCount: badgeCount, isDebtFree: isDebtFree, validateBackup: validateBackup,
+    nextPeriod: nextPeriod, debtOk: debtOk, reschedule: reschedule, canUndoReschedule: canUndoReschedule, undoReschedule: undoReschedule, schedule: schedule, upcoming: upcoming,
+    payoffDate: payoffDate, summary: summary, progressOf: progressOf, badgeCount: badgeCount, isDebtFree: isDebtFree, validateBackup: validateBackup, readBackup: readBackup,
     // para
     DATA_VERSION: DATA_VERSION, MAX_K: MAX_K, CATS: CATS, catLabel: catLabel, catOf: catOf, toK: toK, fmtK: fmtK, readMoney: readMoney,
     validTx: validTx, validIncome: validIncome, validPlan: validPlan, emptyBook: emptyBook, bookOf: bookOf, hasMoney: hasMoney,

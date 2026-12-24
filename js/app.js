@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var L = window.Logic, S = window.Store, Y = window.Yedek;
-  var VERSION = '1.8.0';
+  var VERSION = '1.9.0';
 
   /* ---------- Yardımcılar ---------- */
   function $(sel, el) { return (el || document).querySelector(sel); }
@@ -75,12 +75,14 @@
     if (typeof fetch !== 'function') return Promise.resolve(false);
     function get(i) {
       if (i >= FX_SRC.length) return Promise.resolve(null);
-      var s = FX_SRC[i];
-      return fetch(s.url, { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' })
-        .then(function (r) { return r.ok ? r.json() : null; })
+      var s = FX_SRC[i], ac = typeof AbortController === 'function' ? new AbortController() : null, late;
+      // Cevap vermeyen kaynak en çok 7 sn beklenir, sonra ötekine geçilir
+      var wait = new Promise(function (_, no) { late = setTimeout(function () { no(new Error('gec')); if (ac) ac.abort(); }, 7000); });
+      return Promise.race([wait, fetch(s.url, { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal: ac ? ac.signal : undefined })
+        .then(function (r) { return r.ok ? r.json() : null; })])
         .then(function (j) { var x = L.readRate(s.id, j); if (x) x.src = s.name; return x; })
         .catch(function () { return null; })
-        .then(function (x) { return x || get(i + 1); });
+        .then(function (x) { clearTimeout(late); return x || get(i + 1); });
     }
     fxBusy = get(0).then(function (x) {
       fxBusy = null;
@@ -96,10 +98,13 @@
     fetchRate(false).then(function (ok) { if (ok && !sheetOpen) render(); });
   }
   /* Kur şart olan iş için: kur varsa hemen, yoksa önce internetten dener, olmazsa elle girdirir */
+  var rateWait = false;
   function needRate(then) {
     if (rate()) { then(); return; }
-    toast('Dolar kuru alınıyor…', '', null, 1500);
-    fetchRate(true).then(function (ok) { if (ok) then(); else manualRate(then, 'İnternetten kur alınamadı. 1 doların kaç TL olduğunu yaz, sonra internet gelince güncellenir.'); });
+    if (rateWait) return;   // beklerken yeniden dokunulursa iş iki kez yapılmasın
+    rateWait = true;
+    toast('Dolar kuru alınıyor…', '', null, 15000);
+    fetchRate(true).then(function (ok) { rateWait = false; $('#toast-root').innerHTML = ''; if (ok) then(); else manualRate(then, 'İnternetten kur alınamadı. 1 doların kaç TL olduğunu yaz, sonra internet gelince güncellenir.'); });
   }
   function manualRate(then, text) {
     var f = fxNow();
@@ -134,10 +139,12 @@
       '<div style="height:calc(var(--sab) + 6px)"></div></div>');
   }
   function fxRefresh() {
-    toast('Kur alınıyor…', '', null, 1500);
+    var page = sheetOpen;
+    toast('Kur alınıyor…', '', null, 15000);
     fetchRate(true).then(function (ok) {
-      var wasOpen = !!sheetOpen;
-      closeSheet(true); render(); if (wasOpen) openFx();
+      // Cevap geç geldiyse ve başka bir sayfa (ör. borç formu) açıldıysa ona dokunma
+      if (!sheetOpen) render();
+      else if (sheetOpen === page) { closeSheet(true); render(); openFx(); }
       toast(ok ? 'Kur güncellendi: <b>' + esc(rateText()) + '</b>' : 'İnternete ulaşılamadı. Son kur kullanılıyor.');
     });
   }
@@ -227,11 +234,21 @@
     window.scrollTo(0, 0);
   }
 
+  var drawnDay = null;
   function render(anim) {
     var v = $('#view');
     var t = today();
-    if (recurDay !== t) { recurDay = t; runRecur(); }
-    var html = ui.tab === 'yaklasan' ? viewUpcoming(t) : ui.tab === 'borclar' ? viewDebts(t) : ui.tab === 'ayarlar' ? viewSettings() : ui.tab === 'para' ? viewPara(t) : viewHome(t);
+    drawnDay = t;
+    var html;
+    try {
+      if (recurDay !== t) { recurDay = t; runRecur(); }
+      html = ui.tab === 'yaklasan' ? viewUpcoming(t) : ui.tab === 'borclar' ? viewDebts(t) : ui.tab === 'ayarlar' ? viewSettings() : ui.tab === 'para' ? viewPara(t) : viewHome(t);
+    } catch (e) {
+      // Bir ekran çizilemese de uygulama açık kalır; öteki ekranlar ve yedek çalışır
+      if (window.console) console.error(e);
+      html = '<section class="empty" data-test="ekran-hatasi"><h2>Bu ekran açılamadı</h2><p>Verilerin duruyor. Uygulamayı kapatıp yeniden aç.</p>' +
+        '<button class="btn soft" data-action="backup">Verilerimi dosyaya kaydet</button></section>';
+    }
     v.innerHTML = html;
     v.className = 'view' + (anim ? ' enter' : '');
     var onTab = ui.tab === 'para' ? 'ana' : ui.tab;
@@ -249,7 +266,8 @@
     var all = vdebts(), bk = book(), hasM = L.hasMoney(bk);
     var sampleChip = (all.length || hasM) && hasSample() ? '<button class="sample-chip" data-action="clear-sample">' + I.spark + 'Örnek veri · Temizle</button>' : '';
     var head = '<header class="topbar"><div><div class="eyebrow">' + esc(L.fmtLong(t)) + '</div><h1>Borç Takip</h1></div><div class="tb-right">' + sampleChip + ((all.length || hasM) ? curToggle() : '') + '</div></header>';
-    if (!all.length && !hasM) return head + emptyHome();
+    if (S.meta().okunamadi) head += lostCard();
+    if (!all.length && !hasM) return head + (S.meta().okunamadi ? '' : emptyHome());
     var s = L.summary(all, t);
     var list = L.onerilenSira(all, t, rate());
     var bud = L.budget(bk, debts(), t, rate(), S.recurring());
@@ -352,13 +370,19 @@
       '<circle cx="146" cy="38" r="22" fill="var(--accent)"/><path d="m136 38.5 6.5 6.5 13-13" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>' +
       '</svg>';
   }
+  function lostCard() {
+    return '<section class="card allclear nodebt" data-test="okunamadi" style="margin-bottom:14px"><h3>Kayıtların açılamadı</h3>' +
+      '<p>Eski kaydın silinmedi, ayrıca saklandı. Son yedeğini geri getirebilirsin.</p>' +
+      '<button class="btn primary" data-action="yedek-restore" style="margin-top:14px">Yedekten geri getir</button>' +
+      '<button class="btn plain" data-action="lost-ok" style="margin-top:10px">Yedeksiz devam et</button></section>';
+  }
   function emptyHome() {
     return '<section class="empty" data-test="bos">' + emptyArt() +
       '<h2>Paranı ve borçlarını tek yerde topla</h2>' +
       '<p>Borçlarını ekle, hangi borcu ne zaman ödeyeceğini sana biz söyleyelim.</p>' +
       '<button class="btn primary" data-action="add">' + I.plus + 'Borç ekle</button>' +
       '<button class="btn plain" data-action="sample">' + I.spark + 'Örnek verilerle dene</button>' +
-      '<div class="privacy">' + I.lock + 'Verilerin yalnızca bu telefonda durur.</div></section>';
+      '<div class="privacy">' + I.lock + 'Verilerini senden başka kimse göremez.</div></section>';
   }
 
   /* =====================================================================
@@ -1284,6 +1308,8 @@
     if (!w) return;
     sheetOpen = null;
     document.body.style.overflow = '';
+    // Sayfa açıkken gece yarısı geçtiyse arkadaki ekran yeni güne göre yenilensin
+    if (drawnDay && drawnDay !== today()) setTimeout(function () { if (!sheetOpen && drawnDay !== today()) render(); }, 0);
     if (instant) { w.parentNode && w.parentNode.removeChild(w); return; }
     $('.sheet', w).classList.add('closing');
     $('.sheet-back', w).classList.add('closing');
@@ -1303,7 +1329,7 @@
     if (!d.amtPending) rows.push(['Toplam borç', esc(fmtV(d.total))]);
     var bas = L.startOf(d);
     if (bas) rows.push(['Başlangıç', '<time data-test="baslangic" datetime="' + esc(bas) + '">' + esc(L.fmtFull(bas)) + '</time>']);
-    if (d.recurId) { var rt = findIn(S.recurring(), d.recurId); rows.push(['Düzenli borç', rt ? '<button class="link-btn kv-link" data-action="recur-open" data-id="' + esc(rt.id) + '" data-test="detay-duzenli">' + esc(L.AYLAR[+d.recurMonth.slice(5, 7) - 1] + ' ' + d.recurMonth.slice(0, 4)) + ' · aç ›</button>' : esc(L.AYLAR[+d.recurMonth.slice(5, 7) - 1] + ' ' + d.recurMonth.slice(0, 4))]); }
+    if (d.recurId && /^\d{4}-\d{2}$/.test(d.recurMonth)) { var rt = findIn(S.recurring(), d.recurId); rows.push(['Düzenli borç', rt ? '<button class="link-btn kv-link" data-action="recur-open" data-id="' + esc(rt.id) + '" data-test="detay-duzenli">' + esc(L.AYLAR[+d.recurMonth.slice(5, 7) - 1] + ' ' + d.recurMonth.slice(0, 4)) + ' · aç ›</button>' : esc(L.AYLAR[+d.recurMonth.slice(5, 7) - 1] + ' ' + d.recurMonth.slice(0, 4))]); }
     if (d.converted || d.origCur === 'USD') rows.push(['Para birimi', d.origCur === 'USD' ? 'Dolar ($)' : 'TL (₺)']);
     if (d.converted) rows.push(['Asıl tutar', esc(L.fmtMoney(d.orig.balance, false, d.origCur)) + ' kalan · ' + esc(L.fmtMoney(d.orig.total, false, d.origCur)) + ' toplam']);
     if (d.converted) rows.push(['Kur', esc(rateText())]);
@@ -1405,10 +1431,11 @@
     var nd = L.applyPayment(d, amount, today(), S.uid('p'), extra);
     var paid = nd.payments[nd.payments.length - 1];
     if (!paid || nd.payments.length === (d.payments || []).length) return;
-    S.upsert(nd);
+    var saved = S.upsert(nd);
     var wasOpen = !!sheetOpen;
     closeSheet(true);
     render();
+    if (!saved) return;   // kaydedilemedi: bildirimi S.onFail gösterir, "ödendi" denmez
     if (nd.done && nd.recurId) {
       // Düzenli fatura her ay gelir: kutlama ve final yok, sade bildirim
       toast('<b>' + esc(nd.name) + '</b> · ' + esc(planText(nd).replace('Düzenli · ', '')) + ' ödendi' + (paid.cash ? ', kasadan düştü' : '') + '.', 'Geri al', function () { undo(id); });
@@ -1460,11 +1487,11 @@
       (o.input ? '<div class="money-in' + (o.input.cur === 'USD' ? ' usd' : '') + '"><input class="input" id="dlg-in" inputmode="decimal" autocomplete="off"' + (o.input.kmoney ? ' data-kmoney="1"' : '') + ' placeholder="' + esc(o.input.ph || '') + '"></div><div class="err hidden" id="dlg-err" style="margin:-6px 0 12px;color:var(--danger);font-size:13px;font-weight:600"></div>' : '') +
       (o.check ? '<label class="dlg-check"><input type="checkbox" id="dlg-chk"' + (o.check.on ? ' checked' : '') + '><span>' + o.check.label + '</span></label>' : '') +
       '<button class="btn ' + (o.danger ? 'solid-danger' : 'primary') + '" data-k="ok">' + o.ok + '</button>' +
-      '<button class="btn plain" data-k="cancel">' + (o.cancel || 'Vazgeç') + '</button></div>';
+      (o.info ? '' : '<button class="btn plain" data-k="cancel">' + (o.cancel || 'Vazgeç') + '</button>') + '</div>';
     document.body.appendChild(w);
     function close() { w.parentNode && w.parentNode.removeChild(w); }
     $('.sheet-back', w).addEventListener('click', close);
-    $('[data-k="cancel"]', w).addEventListener('click', close);
+    if (!o.info) $('[data-k="cancel"]', w).addEventListener('click', close);
     $('[data-k="ok"]', w).addEventListener('click', function () {
       var inp = $('#dlg-in', w);
       var chk = $('#dlg-chk', w);
@@ -1480,6 +1507,9 @@
     return w;
   }
 
+  S.onFail = function () {
+    setTimeout(function () { toast('<b>Kaydedilemedi.</b> Telefonunda yer aç, sonra tekrar dene.', '', null, 6000); }, 0);
+  };
   var toastTimer = null;
   function toast(html, act, fn, ms) {
     var root = $('#toast-root');
@@ -1521,6 +1551,8 @@
         cur: L.curOf(existing), curLocked: !!(existing.payments && existing.payments.length)
       };
       F.start = L.startOf(existing) || t; F.start0 = F.start; F.nextDue0 = F.nextDue; F.balance0 = F.balance;
+      F.pend = !!existing.amtPending; F.wasDone = !!existing.done;
+      if (F.pend && !(existing.total > 0)) { F.total = ''; F.balance = F.balance0 = ''; }
       F.autoPaid = false; F.hasPays = !!(existing.payments && existing.payments.length); F.startTouched = true;
     } else {
       F = { step: 1, type: '', name: '', total: '', balance: '', rate: '', note: '', plan: '', amount: '', count: '', paidCount: '', day: '', dueDate: '', nextDue: '', more2: false, more3: false, errors: {}, cur: 'TRY', curLocked: false };
@@ -1680,7 +1712,7 @@
     var e = {};
     if (step === 2) {
       if (!String(F.name).trim()) e.name = 'Bir ad yaz.';
-      if (!(L.parseAmount(F.total) > 0)) e.total = 'Toplam tutarı yaz.';
+      if (!(L.parseAmount(F.total) > 0) && !(F.pend && String(F.total).trim() === '')) e.total = 'Toplam tutarı yaz.';
       if (String(F.balance).trim() !== '') {
         var b = L.parseAmount(F.balance);
         if (isNaN(b) || b < 0) e.balance = 'Geçerli bir tutar yaz.';
@@ -1695,13 +1727,14 @@
         if (!(c > 0) || c > 600) e.count = 'Taksit sayısını yaz.';
         if (String(F.amount).trim() !== '' && !(L.parseAmount(F.amount) > 0)) e.amount = 'Geçerli bir tutar yaz.';
         if (isNaN(pc) || pc < 0) e.paidCount = 'Sayı yaz.';
-        else if (c > 0 && pc >= c) e.paidCount = 'Taksit sayısından az olmalı.';
+        else if (c > 0 && (pc > c || (pc === c && !(F.wasDone && !(L.parseAmount(F.balance) > 0))))) e.paidCount = 'Taksit sayısından az olmalı.';
         if (!F.day) e.day = 'Gün seç.';
       } else if (F.plan === 'aylik') {
         if (!(L.parseAmount(F.amount) > 0)) e.amount = 'Aylık tutarı yaz.';
         if (!F.day) e.day = 'Gün seç.';
       } else if (!L.isDate(F.dueDate)) e.dueDate = 'Tarih seç.';
-      else if (L.isDate(F.start) && F.dueDate < F.start) e.dueDate = 'Başlangıç tarihinden önce olamaz.';
+      // Başlangıca hiç dokunulmadıysa (bugün kalmıştır) günü geçmiş borç da yazılabilir
+      else if (L.isDate(F.start) && F.dueDate < F.start && (F.editId || F.startTouched)) e.dueDate = 'Başlangıç tarihinden önce olamaz.';
       if (F.nextDue && !L.isDate(F.nextDue)) e.nextDue = 'Tarih seç.';
     }
     F.errors = e;
@@ -1712,6 +1745,7 @@
     var t = today();
     var old = F.editId ? S.find(F.editId) : null;
     var tot = L.parseAmount(F.total);
+    if (F.pend && !(tot > 0)) tot = 0;   // düzenli faturanın tutarı henüz belli değil: beklemede kalır
     var d = {
       id: old ? old.id : S.uid('d'), createdAt: old ? old.createdAt : new Date().toISOString(),
       name: String(F.name).trim().slice(0, 60), type: F.type, plan: F.plan, total: tot,
@@ -1741,13 +1775,17 @@
     } else {
       d.amount = 0; d.count = 0; d.paidCount = 0; d.nextDue = F.dueDate; d.dueDate = F.dueDate;
       d.start = formStart();
+      if (d.dueDate < d.start) d.start = d.dueDate;
       if (d.balance == null && old) d.balance = old.balance;
-    }    d.done = false;
+    }
+    if (old && old.amtPending) { d.amtPending = true; if (tot > 0 && F.balance === F.balance0) d.balance = tot; }
+    if (old && old.dateChanges && old.plan === d.plan) d.dateChanges = old.dateChanges;
+    d.done = false;
     var n = L.normalize(d, t);
-    if (n.done && !(old && old.done)) n.doneAt = t;
+    if (n.done) { if (!old || !old.done) n.doneAt = t; else if (old.doneAt) n.doneAt = old.doneAt; }
     if (old && old.sample) n.sample = true;
     if (old && old.recurId) { n.recurId = old.recurId; n.recurMonth = old.recurMonth; }
-    S.upsert(n);
+    if (!S.upsert(n)) return;   // form açık kalır, yazılanlar kaybolmaz
     closeSheet();
     if (!old) { ui.tab = ui.tab === 'ayarlar' ? 'ana' : ui.tab; }
     render();
@@ -1764,7 +1802,9 @@
       if (!F.editId || !F.plan) F.plan = TYPES[nt].plan;
       F.type = nt; F.step = 2;
     } else if (a === 'back') { F.step -= 1; F.errors = {}; }
-    else if (a === 'next') { if (validate(2)) { F.step = 3; if (!F.plan) F.plan = TYPES[F.type].plan; syncPaid(); } }
+    else if (a === 'next') { if (validate(2)) {
+      F.step = 3;
+      if (!F.plan) F.plan = TYPES[F.type].plan; syncPaid(); } }
     else if (a === 'more2') F.more2 = !F.more2;
     else if (a === 'more3') F.more3 = !F.more3;
     else if (a === 'plan') { F.plan = btn.getAttribute('data-v'); F.errors = {}; syncPaid(); }
@@ -1775,7 +1815,7 @@
     }
     else if (a === 'save') {
       if (validate(3)) {
-        if (F.cur === 'USD' && !rate()) { var keep = F; needRate(function () { F = keep; saveForm(); }); return; }
+        if (F.cur === 'USD' && !rate()) { var keep = F, page = sheetOpen; needRate(function () { if (sheetOpen !== page) return; F = keep; saveForm(); }); return; }
         saveForm(); return;
       }
     }
@@ -1831,10 +1871,10 @@
   function restoreText(text, title) {
     var obj = null;
     try { obj = typeof text === 'string' ? JSON.parse(text) : text; } catch (e) { obj = null; }
-    var err = L.validateBackup(obj);
-    if (err) { dialog({ title: 'Geri yüklenemedi', text: esc(err), ok: 'Tamam', onOk: function () { return true; } }); return; }
+    var rb = L.readBackup(obj);
+    if (rb.err) { dialog({ title: 'Geri yüklenemedi', text: esc(rb.err), info: true, ok: 'Tamam', onOk: function () { return true; } }); return; }
     // Eski yedek (sürüm 1) yalnız borç içerir: kasa ve gelirlere dokunulmaz. Yeni yedek her şeyi geri getirir.
-    var st = L.migrate(obj), withMoney = (+obj.version || 1) >= 2;
+    var st = rb.st, withMoney = (+obj.version || 1) >= 2;
     // 1.8.0 öncesi yedekte düzenli borç yok: şimdiki düzenli borçlar olduğu gibi kalır
     var withRecur = Array.isArray(obj.recurring), recurTxt = withRecur && st.recurring.length ? ' ' + st.recurring.length + ' düzenli borç da var.' : '';
     var cur = debts().length;
@@ -1848,13 +1888,13 @@
         var t = today();
         if (had) snapshotNow();
         closeSheet(true);
-        S.replaceAll(st.debts.map(function (d) { return L.normalize(d, t); }), obj.settings || null, {},
-          withMoney ? { tx: st.tx, incomes: st.incomes, plans: st.plans } : null, withRecur ? st.recurring : null);
+        var ok = S.replaceAll(st.debts.map(function (d) { return L.normalize(d, t); }), obj.settings && typeof obj.settings === 'object' ? obj.settings : null, { okunamadi: null },
+          withMoney ? { tx: st.tx, incomes: st.incomes, plans: st.plans } : null, withRecur ? st.recurring : null, st.ayrilan);
         recurDay = null;
         applyTheme();
         ui.tab = 'ana';
         render(true);
-        toast(st.debts.length + ' borç' + (withMoney ? ', ' + st.incomes.length + ' gelir, ' + st.tx.length + ' hareket' : '') + ' geri yüklendi.');
+        if (ok) toast(st.debts.length + ' borç' + (withMoney ? ', ' + st.incomes.length + ' gelir, ' + st.tx.length + ' hareket' : '') + ' geri yüklendi.');
         return true;
       }
     });
@@ -1934,13 +1974,16 @@
     var foot = (snaps.length ? '<div class="group-title" style="margin-top:18px">Geri yüklemeden önceki hâli</div><section class="card set">' +
         snaps.map(function (s, i) { return '<button class="r" data-action="snap-restore" data-id="' + i + '"><span class="ic">' + I.restore + '</span><span class="mid">' + esc(longWhen(s.at)) + '<small>Geri yüklemeden hemen önceki verilerin</small></span>' + I.chev + '</button>'; }).join('') + '</section>' : '') +
       '<button class="btn plain" data-action="code-enter" style="margin-top:16px" data-test="kod-gir">Kurtarma koduyla yükle</button><p class="set-desc" style="text-align:center">Yeni telefona geçtiysen eski telefondaki kodu gir.</p>';
+    var page = sheetOpen;
     Y.list(code).then(function (l) {
+      if (sheetOpen !== page) return;   // kullanıcı bu arada başka yere geçti
       lastList = l;
       if (!l.length) { restoreSheet('<p class="set-desc">Henüz sunucuda yedek yok.</p>' + foot); return; }
       restoreSheet('<p class="set-desc" style="margin:0 8px 10px">Hangi tarihteki verilerin geri gelsin? Seçince önce onay istenir.</p><section class="card set" data-test="yedek-liste">' +
         l.map(function (x, i) { return '<button class="r" data-action="yedek-pick" data-id="' + i + '"><span class="ic">' + I.cal + '</span><span class="mid">' + esc(Y.when(x.at).replace(/^./, function (c) { return c.toLocaleUpperCase('tr'); })) + '<small>' + esc(longWhen(x.at).split(' · ')[0]) + '</small></span>' + I.chev + '</button>'; }).join('') +
         '</section>' + foot);
     }, function (e) {
+      if (sheetOpen !== page) return;
       var k = e && e.kind;
       restoreSheet('<p class="set-desc">' + (k === 'yok' ? 'Bu kodla sunucuda yedek bulunamadı.' : k === 'internet' ? 'İnternet yok. Bağlanınca tekrar dene.' : 'Yedek sunucusuna ulaşılamadı. Biraz sonra tekrar dene.') + '</p>' + foot);
     });
@@ -1948,8 +1991,10 @@
   function yedekPick(i) {
     var x = lastList[i];
     if (!x) return;
+    var page = sheetOpen;
     toast('Yedek açılıyor…', '', null, 1500);
     Y.fetchOne(x.ad).then(function (obj) {
+      if (sheetOpen !== page || document.querySelector('.dialog-wrap')) return;
       restoreText(obj, longWhen(x.at) + ' yedeği geri yüklensin mi?');
     }, function () { toast('Bu yedek açılamadı.'); });
   }
@@ -1974,7 +2019,9 @@
     var v = $('#kod-in') ? $('#kod-in').value : '';
     var c = Y.normCode(v), e = $('#kod-err');
     if (!c) { e.textContent = 'Kod 32 harf ve rakamdan oluşur; tekrar bak.'; e.classList.remove('hidden'); return; }
+    var page = sheetOpen;
     Y.list(c).then(function () {
+      if (sheetOpen !== page) return;
       Y.useCode(c);
       ui.showCode = false;
       closeSheet(true);
@@ -2062,9 +2109,9 @@
     dialog({
       title: 'Borç silinsin mi?', text: '<b>' + esc(d.name) + '</b> ve ödeme geçmişi silinecek.', ok: 'Sil', danger: true,
       onOk: function () {
-        var copy = JSON.parse(JSON.stringify(d));
+        var copy = JSON.parse(JSON.stringify(d)), at = debts().indexOf(d);
         S.remove(id); closeSheet(); render();
-        toast('<b>' + esc(copy.name) + '</b> silindi.', 'Geri al', function () { S.upsert(copy); render(); });
+        toast('<b>' + esc(copy.name) + '</b> silindi.', 'Geri al', function () { S.upsert(copy, at); render(); });
         return true;
       }
     });
@@ -2164,6 +2211,7 @@
       case 'restore': restore(); break;
       case 'yedek-open': closeSheet(true); openYedek(); break;
       case 'yedek-now': yedekNow(); break;
+      case 'lost-ok': S.setMeta('okunamadi', null); render(); break;
       case 'yedek-restore': closeSheet(true); openYedekRestore(); break;
       case 'yedek-pick': yedekPick(+b.getAttribute('data-id')); break;
       case 'snap-restore': snapRestore(+b.getAttribute('data-id')); break;
@@ -2249,7 +2297,7 @@
   // Otomatik yedek: veri değişince ~20 sn sonra, açılışta, öne gelişte, internet gelince ve günde en az bir kez
   if (yedekOn()) {
     var dq = /[?&]yedekbekle=(\d+)/.exec(location.search);   // testte bekleme süresi kısaltılabilir
-    Y.start({ getData: S.exportData, onStatus: yedekRefresh, debounce: dq ? +dq[1] : null });
+    Y.start({ getData: function () { return S.meta().okunamadi && !debts().length && !L.hasMoney(book()) ? null : S.exportData(); }, onStatus: yedekRefresh, debounce: dq ? +dq[1] : null });
   }
   if (/[?&]final=1/.test(location.search)) setTimeout(function () { Final.show({ preview: true }); }, 300);
   if (navigator.storage && navigator.storage.persist) { try { navigator.storage.persist().catch(function () { }); } catch (e) { /* yok say */ } }

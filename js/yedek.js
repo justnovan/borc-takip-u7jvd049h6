@@ -104,6 +104,10 @@
   var ERR = { internet: 'İnternet yok', sunucu: 'Yedek sunucusuna ulaşılamadı', yer: 'Sunucu yeni yedek kabul etmedi', kimlik: 'Yedek kodu tanınmadı' };
   function statusOf(cfg, now) {
     now = now || new Date();
+    // Bağlantı bir iki kez kopunca korkutma: kendiliğinden yeniden denenir. Üçüncüden sonra açıkça söylenir.
+    if (cfg.err === 'sunucu' && cfg.fails && cfg.fails < 3 && (!cfg.ok || Date.parse(cfg.errAt) > Date.parse(cfg.ok))) {
+      return { kind: 'wait', text: 'Yedek sırada, birazdan yeniden denenecek' + (cfg.ok ? ' · son yedek ' + when(cfg.ok, now) : '') };
+    }
     if (cfg.err && (!cfg.ok || Date.parse(cfg.errAt) > Date.parse(cfg.ok))) {
       return { kind: cfg.err === 'internet' ? 'wait' : 'err', text: (ERR[cfg.err] || 'Yedeklenemedi') + (cfg.ok ? ' · son yedek ' + when(cfg.ok, now) : ' · henüz yedek yok') };
     }
@@ -128,17 +132,22 @@
   /* ---------- Ayar kaydı (ana veriden ayrı; "Tüm veriyi sil" ve geri yükleme bunu silmez) ---------- */
   var storage = null;
   try { storage = root.localStorage; } catch (e) { storage = null; }
+  var cfgMem = null;
   function loadCfg() {
-    var c = null;
-    try { c = JSON.parse(storage.getItem(CFG_KEY) || 'null'); } catch (e) { c = null; }
+    var c = null, raw = null;
+    try { raw = storage.getItem(CFG_KEY); c = JSON.parse(raw || 'null'); } catch (e) { c = null; }
     c = c && typeof c === 'object' ? c : {};
-    if (!normCode(c.code)) { c = { code: newCode(), since: new Date().toISOString(), pending: true }; saveCfg(c); }
+    if (!normCode(c.code)) {
+      // Okunamayan ayar silinmez: içinde eski kurtarma kodu olabilir, ham hâli ayrı anahtarda kalır
+      if (raw && raw !== 'null') { try { storage.setItem(CFG_KEY + '-bozuk-' + Date.now(), raw); } catch (e) { return cfgMem || (cfgMem = { code: newCode(), since: new Date().toISOString(), pending: true }); } }
+      c = { code: newCode(), since: new Date().toISOString(), pending: true }; saveCfg(c);
+    }
     return c;
   }
   function saveCfg(c) { try { storage.setItem(CFG_KEY, JSON.stringify(c)); } catch (e) { /* yer yok */ } }
 
   /* ---------- Gönderim motoru ---------- */
-  var cfg = null, getData = null, onStatus = null, timer = null, busy = null, gen = 0, started = false;
+  var cfg = null, getData = null, onStatus = null, timer = null, busy = null, gen = 0, hidAt = 0, started = false;
   var DEBOUNCE = 20000;
   function apiBase() {
     var q = root.location && /[?&]yedek=([^&]+)/.exec(root.location.search);   // test için başka sunucu
@@ -177,7 +186,8 @@
     cfg = loadCfg();
     if (!force && cfg.nextTry && Date.now() < cfg.nextTry) return Promise.resolve(false);
     if (root.navigator && root.navigator.onLine === false) { if (cfg.err !== 'internet' || !cfg.errAt) fail('internet'); return Promise.resolve(false); }
-    var myGen = gen, data = getData();
+    var myGen = gen, data = getData(), began = Date.now();
+    if (!data) return Promise.resolve(false);   // kayıt okunamadıysa boş hâli yedeğe gönderme
     busy = derive(cfg.code).then(function (keys) {
       return encrypt(data, keys).then(function (env) {
         var body = JSON.stringify(env);
@@ -190,7 +200,16 @@
           return true;
         });
       });
-    }).catch(function (e) { cfg = loadCfg(); fail((e && e.kind) || 'sunucu'); return false; })
+    }).catch(function (e) {
+      cfg = loadCfg();
+      // Telefon uygulamayı arka plana alınca yarım kalan istek hata değildir: bekler, öne gelince hemen gider
+      if (e && e.message === 'ag' && (hidAt >= began || (root.document && root.document.hidden))) {
+        cfg.pending = true; cfg.nextTry = 0; saveCfg(cfg); emit();
+        if (!root.document.hidden) schedule(800);
+        return false;
+      }
+      fail((e && e.kind) || 'sunucu'); return false;
+    })
       .then(function (r) { busy = null; return r; });
     return busy;
   }
@@ -217,7 +236,7 @@
     setInterval(tick, 60000);
     root.addEventListener('online', function () { cfg = loadCfg(); cfg.nextTry = 0; saveCfg(cfg); tick(); });
     root.document.addEventListener('visibilitychange', function () {
-      if (root.document.hidden) { cfg = loadCfg(); if (cfg.pending) sync(true, true); }
+      if (root.document.hidden) { hidAt = Date.now(); cfg = loadCfg(); if (cfg.pending) sync(true, true); }
       else tick();
     });
   }
